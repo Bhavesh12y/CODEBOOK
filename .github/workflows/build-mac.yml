@@ -60,7 +60,9 @@ jobs:
           npm run docs:build
           npm run desktop:backend
           chmod +x desktop-dist/backend/codebook-backend || true
-          npx electron-builder --mac --${{ matrix.arch }} --publish always
+          # Name the targets: with only an arch flag, electron-builder would also build
+          # every arch listed in package.json (both arm64 and x64) on this runner.
+          npx electron-builder --mac dmg zip --${{ matrix.arch }} --publish always
 
       - name: Upload DMG Artifacts
         uses: actions/upload-artifact@v4
