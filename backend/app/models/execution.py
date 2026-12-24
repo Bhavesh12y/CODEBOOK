@@ -35,6 +35,16 @@ class VariableSnapshot(BaseModel):
     value: str
 
 
+class BuildOptions(BaseModel):
+    """Per-notebook compiler settings (C, C++ and Java)."""
+
+    standard: str | None = None  # e.g. "c++20", "c11"
+    optimization: Literal["O0", "O1", "O2", "O3", "Os"] | None = None
+    extraFlags: str = ""  # compiler flags, e.g. "-Wall -Wextra"
+    linkFlags: str = ""  # linker flags, e.g. "-lm"
+    runtimeFlags: str = ""  # JVM flags for Java, e.g. "-Xmx512m"
+
+
 class ExecuteRequest(BaseModel):
     notebookId: str
     cellId: str
@@ -43,6 +53,7 @@ class ExecuteRequest(BaseModel):
     executionMode: ExecutionMode = "cell"
     language: str = "cpp"
     cells: list[ExecutionCell] = Field(default_factory=list)
+    options: BuildOptions | None = None
 
 
 class ExecuteAllRequest(BaseModel):
@@ -51,6 +62,38 @@ class ExecuteAllRequest(BaseModel):
     continueOnError: bool = False
     stdin: str = ""
     language: str = "cpp"
+    options: BuildOptions | None = None
+
+
+class DisplayOutput(BaseModel):
+    """Rich output such as a matplotlib figure or a pandas table."""
+
+    mime: str  # image/png, image/svg+xml, text/html, text/markdown, text/plain
+    data: str  # base64 for images, text otherwise
+    text: str | None = None  # plain-text fallback
+
+
+class CompletionRequest(BaseModel):
+    notebookId: str
+    cellId: str
+    language: str = "cpp"
+    code: str = ""
+    line: int = 1  # 1-based, within the cell
+    column: int = 1  # 1-based
+    cells: list[ExecutionCell] = Field(default_factory=list)
+    options: BuildOptions | None = None
+
+
+class CompletionItem(BaseModel):
+    label: str
+    kind: str = "text"  # function, variable, class, module, keyword, field, text
+    detail: str | None = None
+    insertText: str | None = None
+
+
+class CompletionResponse(BaseModel):
+    items: list[CompletionItem] = Field(default_factory=list)
+    source: str = "none"  # which engine produced the items
 
 
 class ExecutionResult(BaseModel):
@@ -62,6 +105,8 @@ class ExecutionResult(BaseModel):
     diagnostics: list[ExecutionDiagnostic] = Field(default_factory=list)
     variables: list[VariableSnapshot] = Field(default_factory=list)
     message: str | None = None
+    displays: list[DisplayOutput] = Field(default_factory=list)
+    notices: list[str] = Field(default_factory=list)
 
 
 class ExecuteAllCellResult(BaseModel):
@@ -89,6 +134,7 @@ class ToolchainInfo(BaseModel):
     name: str | None = None
     compiler: str | None = None
     path: str | None = None
+    runtime: str | None = None
     version: str | None = None
     error: str | None = None
 

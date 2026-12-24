@@ -3,6 +3,19 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
+from app.execution.source_utils import (
+    SourceChunk,
+    blank_comments,
+    brace_delta as _brace_delta,
+    dedupe_lines as _dedupe,
+    first_word as _first_word,
+    function_signature_key,
+    plan_runtime_declaration,
+    safe_identifier,
+    split_code_chunks,
+    strip_line_comment as _strip_line_comment,
+    type_definition_key,
+)
 from app.models.execution import ExecutionCell
 
 INCLUDE_RE = re.compile(r"^\s*#\s*include\b")
@@ -12,13 +25,6 @@ CONTROL_PREFIXES = (
     "return", "goto", "break", "continue", "case", "default",
 )
 MAIN_FUNCTION_RE = re.compile(r"\bmain\s*\(")
-
-@dataclass
-class SourceChunk:
-    cell_id: str
-    cell_index: int
-    start_line: int
-    text: str
 
 @dataclass
 class CellParts:
@@ -36,70 +42,7 @@ class GeneratedSource:
     cell_order: dict[str, int]
 
 def _safe_filename(cell_id: str) -> str:
-    safe = re.sub(r"[^A-Za-z0-9_]+", "_", cell_id).strip("_") or "cell"
-    return f"cb_cell_{safe}.c"
-
-def _dedupe(items: list[str]) -> list[str]:
-    seen: set[str] = set()
-    result: list[str] = []
-    for item in items:
-        key = item.strip()
-        if key and key not in seen:
-            seen.add(key)
-            result.append(item.rstrip())
-    return result
-
-def _strip_line_comment(line: str) -> str:
-    in_string: str | None = None
-    escaped = False
-    for i in range(len(line) - 1):
-        char = line[i]
-        nxt = line[i + 1]
-        if escaped:
-            escaped = False
-            continue
-        if char == "\\" and in_string:
-            escaped = True
-            continue
-        if char in {'"', "'"}:
-            if in_string == char:
-                in_string = None
-            elif not in_string:
-                in_string = char
-            continue
-        if not in_string and char == "/" and nxt == "/":
-            return line[:i]
-    return line
-
-def _brace_delta(line: str) -> int:
-    cleaned = _strip_line_comment(line)
-    in_string: str | None = None
-    escaped = False
-    delta = 0
-    for char in cleaned:
-        if escaped:
-            escaped = False
-            continue
-        if char == "\\" and in_string:
-            escaped = True
-            continue
-        if char in {'"', "'"}:
-            if in_string == char:
-                in_string = None
-            elif not in_string:
-                in_string = char
-            continue
-        if in_string:
-            continue
-        if char == "{":
-            delta += 1
-        elif char == "}":
-            delta -= 1
-    return delta
-
-def _first_word(text: str) -> str:
-    match = re.match(r"\s*([A-Za-z_][A-Za-z0-9_]*)", text)
-    return match.group(1) if match else ""
+    return f"cb_cell_{safe_identifier(cell_id)}.c"
 
 BUILTIN_TYPES = {
     "int", "char", "float", "double", "void", "short", "long", "unsigned", "signed",
@@ -168,7 +111,8 @@ def _main_parameter_count(text: str) -> int | None:
     return len([part for part in params.split(",") if part.strip()])
 
 def _is_global_chunk(text: str) -> bool:
-    stripped = text.strip()
+    # A comment line above "struct P {...};" belongs to the same chunk: judge the code.
+    stripped = blank_comments(text).strip()
     if not stripped:
         return False
     if PREPROCESSOR_RE.match(stripped):
@@ -220,7 +164,7 @@ def _is_global_chunk(text: str) -> bool:
     return False
 
 def _declared_var_name(chunk: SourceChunk) -> str | None:
-    stripped = chunk.text.strip()
+    stripped = blank_comments(chunk.text).strip()
     if _looks_like_function_definition(stripped) or _is_main_function_definition(stripped):
         return None
     if (
@@ -237,40 +181,20 @@ def _declared_var_name(chunk: SourceChunk) -> str | None:
     return None
 
 def _split_code_chunks(lines: list[tuple[int, str]]) -> list[SourceChunk]:
-    chunks: list[SourceChunk] = []
-    buffer: list[str] = []
-    start_line: int | None = None
-    depth = 0
+    return split_code_chunks(lines)
 
-    for line_no, line in lines:
-        if start_line is None and not line.strip():
-            continue
-        if start_line is None:
-            start_line = line_no
+def _place_global_chunk(parts: CellParts, chunk: SourceChunk, language: str) -> None:
+    """Add a top-level declaration; values known only at run time are assigned in order."""
+    plan = plan_runtime_declaration(chunk.text, language)
+    if plan is None:
+        parts.globals.append(chunk)
+    elif plan == "local":
+        parts.statements.append(chunk)
+    else:
+        declaration, assignment = plan
+        parts.globals.append(SourceChunk(chunk.cell_id, chunk.cell_index, chunk.start_line, declaration))
+        parts.statements.append(SourceChunk(chunk.cell_id, chunk.cell_index, chunk.start_line, assignment))
 
-        buffer.append(line.rstrip())
-        depth += _brace_delta(line)
-        stripped = _strip_line_comment(line).strip()
-        complete = depth <= 0 and (
-            stripped.endswith(";")
-            or stripped.endswith("}")
-            or stripped.startswith("#")
-            or line_no == lines[-1][0]
-        )
-        if complete:
-            text = "\n".join(buffer).strip("\n")
-            if text.strip():
-                chunks.append(SourceChunk("", 0, start_line, text))
-            buffer = []
-            start_line = None
-            depth = 0
-
-    if buffer and start_line is not None:
-        text = "\n".join(buffer).strip("\n")
-        if text.strip():
-            chunks.append(SourceChunk("", 0, start_line, text))
-
-    return chunks
 
 def split_cell(cell: ExecutionCell, cell_index: int) -> CellParts:
     parts = CellParts(cell=cell, cell_index=cell_index)
@@ -300,7 +224,7 @@ def split_cell(cell: ExecutionCell, cell_index: int) -> CellParts:
             )
             parts.globals.append(rewritten)
         elif _is_global_chunk(chunk.text):
-            parts.globals.append(chunk)
+            _place_global_chunk(parts, chunk, "c")
         else:
             parts.statements.append(chunk)
 
@@ -322,6 +246,35 @@ def _append_markdown_comment(lines: list[str], source: str, cell_number: int, in
     _append_line(lines, f"{indent}// ===== Markdown Cell {cell_number} =====")
     for raw in source.splitlines() or [""]:
         _append_line(lines, f"{indent}// {raw}")
+
+def _symbol_key(chunk: SourceChunk) -> str | None:
+    if _is_main_function_definition(chunk.text):
+        return None
+    key = function_signature_key(chunk.text) or type_definition_key(chunk.text)
+    if key:
+        return key
+    vname = _declared_var_name(chunk)
+    return f"var:{vname}" if vname else None
+
+
+def _filter_redefinitions(parts: list[CellParts]) -> dict[str, list[SourceChunk]]:
+    latest: dict[str, str] = {}
+    for part in parts:
+        for chunk in part.globals:
+            key = _symbol_key(chunk)
+            if key:
+                latest[key] = part.cell.id
+    result: dict[str, list[SourceChunk]] = {}
+    for part in parts:
+        result[part.cell.id] = [
+            chunk for chunk in part.globals
+            if not ((key := _symbol_key(chunk)) and latest.get(key) != part.cell.id)
+        ]
+    return result
+
+
+TOP_LEVEL_RETURN_RE = re.compile(r"^\s*return\b")
+
 
 def build_execution_source(cells: list[ExecutionCell], target_cell_id: str) -> GeneratedSource:
     code_cells = [cell for cell in cells if cell.type == "code"]
@@ -360,24 +313,26 @@ def build_execution_source(cells: list[ExecutionCell], target_cell_id: str) -> G
     _append_line(lines, "#define cb_dup _dup")
     _append_line(lines, "#define cb_dup2 _dup2")
     _append_line(lines, "#define cb_close _close")
-    _append_line(lines, "#define cb_fileno _fileno")
     _append_line(lines, "#else")
     _append_line(lines, "#include <unistd.h>")
     _append_line(lines, '#define CB_DEVNULL "/dev/null"')
     _append_line(lines, "#define cb_dup dup")
     _append_line(lines, "#define cb_dup2 dup2")
     _append_line(lines, "#define cb_close close")
-    _append_line(lines, "#define cb_fileno fileno")
     _append_line(lines, "#endif")
     _append_line(lines)
     
     _append_line(lines, "static int __orig_stdout_fd = -1;")
     _append_line(lines, "static int __orig_stderr_fd = -1;")
     _append_line(lines, "static int __null_fd = -1;")
+    _append_line(lines, "/* 1 while earlier cells are being re-run before the target cell */")
+    _append_line(lines, "static int __cb_replaying = 0;")
+    _append_line(lines, "#define CODEBOOK_REPLAYING (__cb_replaying)")
     _append_line(lines)
     _append_line(lines, "static void __cb_silence_output() {")
-    _append_line(lines, "    if (__orig_stdout_fd == -1) __orig_stdout_fd = cb_dup(cb_fileno(stdout));")
-    _append_line(lines, "    if (__orig_stderr_fd == -1) __orig_stderr_fd = cb_dup(cb_fileno(stderr));")
+    _append_line(lines, "    __cb_replaying = 1;")
+    _append_line(lines, "    if (__orig_stdout_fd == -1) __orig_stdout_fd = cb_dup(1 /* stdout */);")
+    _append_line(lines, "    if (__orig_stderr_fd == -1) __orig_stderr_fd = cb_dup(2 /* stderr */);")
     _append_line(lines, "    fflush(stdout);")
     _append_line(lines, "    fflush(stderr);")
     _append_line(lines, "    freopen(CB_DEVNULL, \"w\", stdout);")
@@ -385,33 +340,22 @@ def build_execution_source(cells: list[ExecutionCell], target_cell_id: str) -> G
     _append_line(lines, "}")
     _append_line(lines)
     _append_line(lines, "static void __cb_restore_output() {")
+    _append_line(lines, "    __cb_replaying = 0;")
     _append_line(lines, "    fflush(stdout);")
     _append_line(lines, "    fflush(stderr);")
     _append_line(lines, "    if (__orig_stdout_fd != -1) {")
-    _append_line(lines, "        cb_dup2(__orig_stdout_fd, cb_fileno(stdout));")
+    _append_line(lines, "        cb_dup2(__orig_stdout_fd, 1 /* stdout */);")
     _append_line(lines, "    }")
     _append_line(lines, "    if (__orig_stderr_fd != -1) {")
-    _append_line(lines, "        cb_dup2(__orig_stderr_fd, cb_fileno(stderr));")
+    _append_line(lines, "        cb_dup2(__orig_stderr_fd, 2 /* stderr */);")
     _append_line(lines, "    }")
     _append_line(lines, "}")
     _append_line(lines)
 
-    var_to_latest_cell: dict[str, str] = {}
-    for part in parts:
-        for chunk in part.globals:
-            vname = _declared_var_name(chunk)
-            if vname:
-                var_to_latest_cell[vname] = part.cell.id
+    globals_by_cell = _filter_redefinitions(parts)
 
     for part in parts:
-        if not part.globals:
-            continue
-        filtered_globals = []
-        for chunk in part.globals:
-            vname = _declared_var_name(chunk)
-            if vname and var_to_latest_cell.get(vname) != part.cell.id:
-                continue
-            filtered_globals.append(chunk)
+        filtered_globals = globals_by_cell.get(part.cell.id, [])
         if not filtered_globals:
             continue
 
@@ -425,8 +369,8 @@ def build_execution_source(cells: list[ExecutionCell], target_cell_id: str) -> G
     _append_line(lines, "int main() {")
     _append_line(lines, "    setvbuf(stdout, NULL, _IONBF, 0);")
     _append_line(lines, "    setvbuf(stderr, NULL, _IONBF, 0);")
-    _append_line(lines, "    if (__orig_stdout_fd == -1) __orig_stdout_fd = cb_dup(cb_fileno(stdout));")
-    _append_line(lines, "    if (__orig_stderr_fd == -1) __orig_stderr_fd = cb_dup(cb_fileno(stderr));")
+    _append_line(lines, "    if (__orig_stdout_fd == -1) __orig_stdout_fd = cb_dup(1 /* stdout */);")
+    _append_line(lines, "    if (__orig_stderr_fd == -1) __orig_stderr_fd = cb_dup(2 /* stderr */);")
     _append_line(lines)
 
     for part in parts:
@@ -440,7 +384,9 @@ def build_execution_source(cells: list[ExecutionCell], target_cell_id: str) -> G
         _append_line(lines, "    {")
         filename = _safe_filename(part.cell.id)
         for chunk in part.statements:
-            _append_chunk(lines, chunk, filename, indent="        ")
+            if not is_target and TOP_LEVEL_RETURN_RE.match(chunk.text):
+                continue
+            _append_chunk(lines, chunk, filename)  # no indent: compiler columns must match the cell
         if part.main_function:
             function_name = _existing_user_main_name(part.main_function.text) or _main_function_name(part.cell.id)
             param_count = _main_parameter_count(part.main_function.text)
@@ -469,13 +415,15 @@ def build_export_source(cells: list[ExecutionCell]) -> str:
     code_cells = [cell for cell in cells if cell.type == "code" and cell.source.strip()]
     parts = [split_cell(cell, index) for index, cell in enumerate(code_cells)]
     parts_by_id = {part.cell.id: part for part in parts}
+    globals_by_cell = _filter_redefinitions(parts)
     includes = _dedupe(["#include <stdio.h>"] + [include for part in parts for include in part.includes])
 
     lines: list[str] = []
     lines.extend(includes)
     _append_line(lines)
 
-    has_statements = any(part.statements for part in parts)
+    main_parts = [part for part in parts if part.main_function]
+    passthrough_main = len(main_parts) == 1 and not any(part.statements for part in parts)
     for cell_index, cell in enumerate(cells, start=1):
         if cell.type == "markdown" and cell.source.strip():
             _append_markdown_comment(lines, cell.source, cell_index)
@@ -483,27 +431,39 @@ def build_export_source(cells: list[ExecutionCell]) -> str:
             continue
 
         part = parts_by_id.get(cell.id)
-        if not part or not part.globals:
+        kept = globals_by_cell.get(cell.id, []) if part else []
+        if not kept:
             continue
         _append_line(lines, f"// ===== Cell {cell_index} globals =====")
-        for chunk in part.globals:
-            if part.main_function and chunk.start_line == part.main_function.start_line:
+        for chunk in kept:
+            if passthrough_main and part.main_function and chunk.start_line == part.main_function.start_line:
                 lines.extend(part.main_function.text.splitlines())
             else:
                 lines.extend(chunk.text.splitlines())
         _append_line(lines)
 
-    if has_statements:
-        _append_line(lines, "int main() {")
-        for cell_index, cell in enumerate(cells, start=1):
-            part = parts_by_id.get(cell.id)
-            if not part or not part.statements:
-                continue
-            _append_line(lines, f"    // ===== Cell {cell_index} =====")
-            for chunk in part.statements:
-                for raw in chunk.text.splitlines():
-                    _append_line(lines, f"    {raw}")
-            _append_line(lines)
+    if passthrough_main:
+        return "\n".join(lines).rstrip() + "\n"
+
+    needs_argv = any(_main_parameter_count(part.main_function.text) == 2 for part in main_parts)
+    body: list[str] = []
+    for cell_index, cell in enumerate(cells, start=1):
+        part = parts_by_id.get(cell.id)
+        if not part or (not part.statements and not part.main_function):
+            continue
+        body.append(f"    /* ===== Cell {cell_index} ===== */")
+        body.append("    {")
+        for chunk in part.statements:
+            for raw in chunk.text.splitlines():
+                body.append(f"        {raw}")
+        if part.main_function:
+            name = _existing_user_main_name(part.main_function.text) or _main_function_name(part.cell.id)
+            call_args = "argc, argv" if _main_parameter_count(part.main_function.text) == 2 else ""
+            body.append(f"        {name}({call_args});")
+        body.append("    }")
+    if body:
+        _append_line(lines, "int main(int argc, char** argv) {" if needs_argv else "int main(void) {")
+        lines.extend(body)
         _append_line(lines, "    return 0;")
         _append_line(lines, "}")
 

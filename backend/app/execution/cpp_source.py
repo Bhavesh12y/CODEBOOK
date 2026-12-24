@@ -3,6 +3,19 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
+from app.execution.source_utils import (
+    SourceChunk,
+    blank_comments,
+    brace_delta as _brace_delta,
+    dedupe_lines as _dedupe,
+    first_word as _first_word,
+    function_signature_key,
+    plan_runtime_declaration,
+    safe_identifier,
+    split_code_chunks,
+    strip_line_comment as _strip_line_comment,
+    type_definition_key,
+)
 from app.models.execution import ExecutionCell
 
 
@@ -13,14 +26,6 @@ CONTROL_PREFIXES = (
     "return", "throw", "goto", "break", "continue", "case", "default",
 )
 MAIN_FUNCTION_RE = re.compile(r"\bmain\s*\(")
-
-
-@dataclass
-class SourceChunk:
-    cell_id: str
-    cell_index: int
-    start_line: int
-    text: str
 
 
 @dataclass
@@ -42,74 +47,7 @@ class GeneratedSource:
 
 
 def _safe_filename(cell_id: str) -> str:
-    safe = re.sub(r"[^A-Za-z0-9_]+", "_", cell_id).strip("_") or "cell"
-    return f"cppnb_cell_{safe}.cpp"
-
-
-def _dedupe(items: list[str]) -> list[str]:
-    seen: set[str] = set()
-    result: list[str] = []
-    for item in items:
-        key = item.strip()
-        if key and key not in seen:
-            seen.add(key)
-            result.append(item.rstrip())
-    return result
-
-
-def _strip_line_comment(line: str) -> str:
-    in_string: str | None = None
-    escaped = False
-    for i in range(len(line) - 1):
-        char = line[i]
-        nxt = line[i + 1]
-        if escaped:
-            escaped = False
-            continue
-        if char == "\\" and in_string:
-            escaped = True
-            continue
-        if char in {'"', "'"}:
-            if in_string == char:
-                in_string = None
-            elif not in_string:
-                in_string = char
-            continue
-        if not in_string and char == "/" and nxt == "/":
-            return line[:i]
-    return line
-
-
-def _brace_delta(line: str) -> int:
-    cleaned = _strip_line_comment(line)
-    in_string: str | None = None
-    escaped = False
-    delta = 0
-    for char in cleaned:
-        if escaped:
-            escaped = False
-            continue
-        if char == "\\" and in_string:
-            escaped = True
-            continue
-        if char in {'"', "'"}:
-            if in_string == char:
-                in_string = None
-            elif not in_string:
-                in_string = char
-            continue
-        if in_string:
-            continue
-        if char == "{":
-            delta += 1
-        elif char == "}":
-            delta -= 1
-    return delta
-
-
-def _first_word(text: str) -> str:
-    match = re.match(r"\s*([A-Za-z_][A-Za-z0-9_]*)", text)
-    return match.group(1) if match else ""
+    return f"cppnb_cell_{safe_identifier(cell_id)}.cpp"
 
 
 BUILTIN_TYPES = {
@@ -196,7 +134,8 @@ def _main_parameter_count(text: str) -> int | None:
 
 
 def _is_global_chunk(text: str) -> bool:
-    stripped = text.strip()
+    # A comment line above "struct P {...};" belongs to the same chunk: judge the code.
+    stripped = blank_comments(text).strip()
     if not stripped:
         return False
     if PREPROCESSOR_RE.match(stripped):
@@ -270,7 +209,7 @@ def _is_global_chunk(text: str) -> bool:
 
 
 def _declared_var_name(chunk: SourceChunk) -> str | None:
-    stripped = chunk.text.strip()
+    stripped = blank_comments(chunk.text).strip()
     if _looks_like_function_definition(stripped) or _is_main_function_definition(stripped):
         return None
     if (
@@ -289,40 +228,20 @@ def _declared_var_name(chunk: SourceChunk) -> str | None:
 
 
 def _split_code_chunks(lines: list[tuple[int, str]]) -> list[SourceChunk]:
-    chunks: list[SourceChunk] = []
-    buffer: list[str] = []
-    start_line: int | None = None
-    depth = 0
+    return split_code_chunks(lines)
 
-    for line_no, line in lines:
-        if start_line is None and not line.strip():
-            continue
-        if start_line is None:
-            start_line = line_no
 
-        buffer.append(line.rstrip())
-        depth += _brace_delta(line)
-        stripped = _strip_line_comment(line).strip()
-        complete = depth <= 0 and (
-            stripped.endswith(";")
-            or stripped.endswith("}")
-            or stripped.startswith("#")
-            or line_no == lines[-1][0]
-        )
-        if complete:
-            text = "\n".join(buffer).strip("\n")
-            if text.strip():
-                chunks.append(SourceChunk("", 0, start_line, text))
-            buffer = []
-            start_line = None
-            depth = 0
-
-    if buffer and start_line is not None:
-        text = "\n".join(buffer).strip("\n")
-        if text.strip():
-            chunks.append(SourceChunk("", 0, start_line, text))
-
-    return chunks
+def _place_global_chunk(parts: CellParts, chunk: SourceChunk, language: str) -> None:
+    """Add a top-level declaration; values known only at run time are assigned in order."""
+    plan = plan_runtime_declaration(chunk.text, language)
+    if plan is None:
+        parts.globals.append(chunk)
+    elif plan == "local":
+        parts.statements.append(chunk)
+    else:
+        declaration, assignment = plan
+        parts.globals.append(SourceChunk(chunk.cell_id, chunk.cell_index, chunk.start_line, declaration))
+        parts.statements.append(SourceChunk(chunk.cell_id, chunk.cell_index, chunk.start_line, assignment))
 
 
 def split_cell(cell: ExecutionCell, cell_index: int) -> CellParts:
@@ -353,7 +272,7 @@ def split_cell(cell: ExecutionCell, cell_index: int) -> CellParts:
             )
             parts.globals.append(rewritten)
         elif _is_global_chunk(chunk.text):
-            parts.globals.append(chunk)
+            _place_global_chunk(parts, chunk, "cpp")
         else:
             parts.statements.append(chunk)
 
@@ -378,6 +297,111 @@ def _append_markdown_comment(lines: list[str], source: str, cell_number: int, in
     _append_line(lines, f"{indent}// ===== Markdown Cell {cell_number} =====")
     for raw in source.splitlines() or [""]:
         _append_line(lines, f"{indent}// {raw}")
+
+
+def _symbol_key(chunk: SourceChunk) -> str | None:
+    """Key identifying the global symbol a chunk defines (latest cell wins)."""
+    text = chunk.text
+    if _is_main_function_definition(text):
+        return None
+    key = function_signature_key(text) or type_definition_key(text)
+    if key:
+        return key
+    vname = _declared_var_name(chunk)
+    return f"var:{vname}" if vname else None
+
+
+def _filter_redefinitions(parts: list[CellParts]) -> dict[str, list[SourceChunk]]:
+    """Drop global chunks that a later cell redefines (variables, functions, types)."""
+    latest: dict[str, str] = {}
+    for part in parts:
+        for chunk in part.globals:
+            key = _symbol_key(chunk)
+            if key:
+                latest[key] = part.cell.id
+    result: dict[str, list[SourceChunk]] = {}
+    for part in parts:
+        kept: list[SourceChunk] = []
+        for chunk in part.globals:
+            key = _symbol_key(chunk)
+            if key and latest.get(key) != part.cell.id:
+                continue
+            kept.append(chunk)
+        result[part.cell.id] = kept
+    return result
+
+
+TOP_LEVEL_RETURN_RE = re.compile(r"^\s*return\b")
+
+RUNTIME_PRELUDE = r"""// ===== CodeBook runtime: output silencing for replayed cells =====
+#if defined(_WIN32)
+#include <io.h>
+#include <fcntl.h>
+#define CB_DEVNULL "NUL"
+#define cb_dup _dup
+#define cb_dup2 _dup2
+#define cb_open _open
+#define CB_O_WRONLY _O_WRONLY
+#else
+#include <unistd.h>
+#include <fcntl.h>
+#define CB_DEVNULL "/dev/null"
+#define cb_dup dup
+#define cb_dup2 dup2
+#define cb_open open
+#define CB_O_WRONLY O_WRONLY
+#endif
+
+namespace __cppbook_runtime {
+    struct __NullBuf : std::streambuf {
+        int overflow(int c) override { return c; }
+    };
+    static __NullBuf __null_buf;
+    static std::streambuf* __orig_cout = nullptr;
+    static std::streambuf* __orig_cerr = nullptr;
+    static int __orig_out_fd = -1;
+    static int __orig_err_fd = -1;
+    static int __null_fd = -1;
+    // True while earlier cells are being re-run before the target cell.
+    static bool replaying = false;
+
+    static void flush_all() {
+        std::cout.flush();
+        std::cerr.flush();
+        std::fflush(stdout);
+        std::fflush(stderr);
+    }
+
+    static void silence() {
+        replaying = true;
+        flush_all();
+        if (!__orig_cout) __orig_cout = std::cout.rdbuf();
+        if (!__orig_cerr) __orig_cerr = std::cerr.rdbuf();
+        std::cout.rdbuf(&__null_buf);
+        std::cerr.rdbuf(&__null_buf);
+        if (__orig_out_fd == -1) __orig_out_fd = cb_dup(1);
+        if (__orig_err_fd == -1) __orig_err_fd = cb_dup(2);
+        if (__null_fd == -1) __null_fd = cb_open(CB_DEVNULL, CB_O_WRONLY);
+        if (__null_fd != -1) {
+            cb_dup2(__null_fd, 1);
+            cb_dup2(__null_fd, 2);
+        }
+    }
+
+    static void restore() {
+        replaying = false;
+        flush_all();
+        if (__orig_cout) std::cout.rdbuf(__orig_cout);
+        if (__orig_cerr) std::cerr.rdbuf(__orig_cerr);
+        if (__orig_out_fd != -1) cb_dup2(__orig_out_fd, 1);
+        if (__orig_err_fd != -1) cb_dup2(__orig_err_fd, 2);
+    }
+
+    struct __Silencer { __Silencer() { silence(); } };
+    struct __Restorer { __Restorer() { restore(); } };
+}
+#define CODEBOOK_REPLAYING (::__cppbook_runtime::replaying)
+"""
 
 
 def build_execution_source(cells: list[ExecutionCell], target_cell_id: str) -> GeneratedSource:
@@ -408,31 +432,7 @@ def build_execution_source(cells: list[ExecutionCell], target_cell_id: str) -> G
     _append_line(lines)
     _append_line(lines, "using namespace std;")
     _append_line(lines)
-
-    # Runtime stream redirection controller for global initialization and main()
-    _append_line(lines, "// ===== CppBook Runtime Stream Controller =====")
-    _append_line(lines, "namespace __cppbook_runtime {")
-    _append_line(lines, "    static std::ostringstream __silent_cout;")
-    _append_line(lines, "    static std::ostringstream __silent_cerr;")
-    _append_line(lines, "    static std::streambuf* __orig_cout = nullptr;")
-    _append_line(lines, "    static std::streambuf* __orig_cerr = nullptr;")
-    _append_line(lines)
-    _append_line(lines, "    struct __Silencer {")
-    _append_line(lines, "        __Silencer() {")
-    _append_line(lines, "            if (!__orig_cout) __orig_cout = std::cout.rdbuf();")
-    _append_line(lines, "            if (!__orig_cerr) __orig_cerr = std::cerr.rdbuf();")
-    _append_line(lines, "            std::cout.rdbuf(__silent_cout.rdbuf());")
-    _append_line(lines, "            std::cerr.rdbuf(__silent_cerr.rdbuf());")
-    _append_line(lines, "        }")
-    _append_line(lines, "    };")
-    _append_line(lines)
-    _append_line(lines, "    struct __Restorer {")
-    _append_line(lines, "        __Restorer() {")
-    _append_line(lines, "            if (__orig_cout) std::cout.rdbuf(__orig_cout);")
-    _append_line(lines, "            if (__orig_cerr) std::cerr.rdbuf(__orig_cerr);")
-    _append_line(lines, "        }")
-    _append_line(lines, "    };")
-    _append_line(lines, "}")
+    lines.extend(RUNTIME_PRELUDE.splitlines())
     _append_line(lines)
 
     has_prior_cells = any(part.cell.id != target_cell_id for part in parts)
@@ -441,13 +441,7 @@ def build_execution_source(cells: list[ExecutionCell], target_cell_id: str) -> G
         _append_line(lines, "static __cppbook_runtime::__Silencer __cppnb_pre_silencer;")
         _append_line(lines)
 
-    # Deduplicate variable declarations across cells (latest cell declaration overrides earlier ones)
-    var_to_latest_cell: dict[str, str] = {}
-    for part in parts:
-        for chunk in part.globals:
-            vname = _declared_var_name(chunk)
-            if vname:
-                var_to_latest_cell[vname] = part.cell.id
+    globals_by_cell = _filter_redefinitions(parts)
 
     for part in parts:
         is_target = part.cell.id == target_cell_id
@@ -456,14 +450,7 @@ def build_execution_source(cells: list[ExecutionCell], target_cell_id: str) -> G
             _append_line(lines, "static __cppbook_runtime::__Restorer __cppnb_target_restorer;")
             _append_line(lines)
 
-        if not part.globals:
-            continue
-        filtered_globals = []
-        for chunk in part.globals:
-            vname = _declared_var_name(chunk)
-            if vname and var_to_latest_cell.get(vname) != part.cell.id:
-                continue
-            filtered_globals.append(chunk)
+        filtered_globals = globals_by_cell.get(part.cell.id, [])
         if not filtered_globals:
             continue
 
@@ -478,54 +465,52 @@ def build_execution_source(cells: list[ExecutionCell], target_cell_id: str) -> G
     _append_line(lines, "    // Disable output buffering so cout prompts appear immediately in the terminal")
     _append_line(lines, "    std::setvbuf(stdout, nullptr, _IONBF, 0);")
     _append_line(lines, "    std::setvbuf(stderr, nullptr, _IONBF, 0);")
-    _append_line(lines, "    if (!__cppbook_runtime::__orig_cout) __cppbook_runtime::__orig_cout = std::cout.rdbuf();")
-    _append_line(lines, "    if (!__cppbook_runtime::__orig_cerr) __cppbook_runtime::__orig_cerr = std::cerr.rdbuf();")
     _append_line(lines, "    try {")
 
     for part in parts:
         is_target = part.cell.id == target_cell_id
         if is_target:
-            _append_line(lines, "        if (__cppbook_runtime::__orig_cout) std::cout.rdbuf(__cppbook_runtime::__orig_cout);")
-            _append_line(lines, "        if (__cppbook_runtime::__orig_cerr) std::cerr.rdbuf(__cppbook_runtime::__orig_cerr);")
+            _append_line(lines, "        __cppbook_runtime::restore();")
         else:
-            _append_line(lines, "        std::cout.rdbuf(__cppbook_runtime::__silent_cout.rdbuf());")
-            _append_line(lines, "        std::cerr.rdbuf(__cppbook_runtime::__silent_cerr.rdbuf());")
+            _append_line(lines, "        __cppbook_runtime::silence();")
         cell_num = cell_order.get(part.cell.id, part.cell_index + 1)
         _append_line(lines, f"        // ===== Cell {cell_num} =====")
         _append_line(lines, "        {")
         filename = _safe_filename(part.cell.id)
         for chunk in part.statements:
-            _append_chunk(lines, chunk, filename, indent="            ")
+            # A top-level `return` in a replayed cell would end the program
+            # before the target cell runs.
+            if not is_target and TOP_LEVEL_RETURN_RE.match(chunk.text):
+                continue
+            _append_chunk(lines, chunk, filename)  # no indent: compiler columns must match the cell
         if part.main_function:
             function_name = _existing_user_main_name(part.main_function.text) or _main_function_name(part.cell.id)
             param_count = _main_parameter_count(part.main_function.text)
             if param_count == 0:
                 _append_line(lines, f"            {function_name}();")
             elif param_count == 2:
-                _append_line(lines, "            char __cppnb_arg0[] = \"cppbook\";")
+                _append_line(lines, "            char __cppnb_arg0[] = \"codebook\";")
                 _append_line(lines, "            char* __cppnb_argv[] = { __cppnb_arg0, nullptr };")
                 _append_line(lines, f"            {function_name}(1, __cppnb_argv);")
             else:
                 _append_line(
                     lines,
-                    '            std::cerr << "CppBook can run user main() with no parameters or (int, char**) only." << std::endl;',
+                    '            std::cerr << "CodeBook can run user main() with no parameters or (int, char**) only." << std::endl;',
                 )
                 _append_line(lines, "            return 103;")
         _append_line(lines, "        }")
 
-    _append_line(lines, "        if (__cppbook_runtime::__orig_cout) std::cout.rdbuf(__cppbook_runtime::__orig_cout);")
-    _append_line(lines, "        if (__cppbook_runtime::__orig_cerr) std::cerr.rdbuf(__cppbook_runtime::__orig_cerr);")
+    _append_line(lines, "        __cppbook_runtime::restore();")
     _append_line(lines, "    } catch (const std::exception& ex) {")
-    _append_line(lines, "        if (__cppbook_runtime::__orig_cout) std::cout.rdbuf(__cppbook_runtime::__orig_cout);")
-    _append_line(lines, "        if (__cppbook_runtime::__orig_cerr) std::cerr.rdbuf(__cppbook_runtime::__orig_cerr);")
+    _append_line(lines, "        __cppbook_runtime::restore();")
     _append_line(lines, '        std::cerr << "Unhandled C++ exception: " << ex.what() << std::endl;')
     _append_line(lines, "        return 101;")
     _append_line(lines, "    } catch (...) {")
-    _append_line(lines, "        if (__cppbook_runtime::__orig_cout) std::cout.rdbuf(__cppbook_runtime::__orig_cout);")
-    _append_line(lines, "        if (__cppbook_runtime::__orig_cerr) std::cerr.rdbuf(__cppbook_runtime::__orig_cerr);")
+    _append_line(lines, "        __cppbook_runtime::restore();")
     _append_line(lines, '        std::cerr << "Unhandled non-standard C++ exception" << std::endl;')
     _append_line(lines, "        return 102;")
     _append_line(lines, "    }")
+    _append_line(lines, "    std::cout.flush();")
     _append_line(lines, "    return 0;")
     _append_line(lines, "}")
     _append_line(lines)
@@ -537,6 +522,7 @@ def build_export_source(cells: list[ExecutionCell]) -> str:
     code_cells = [cell for cell in cells if cell.type == "code" and cell.source.strip()]
     parts = [split_cell(cell, index) for index, cell in enumerate(code_cells)]
     parts_by_id = {part.cell.id: part for part in parts}
+    globals_by_cell = _filter_redefinitions(parts)
     includes = _dedupe(["#include <iostream>"] + [include for part in parts for include in part.includes])
 
     lines: list[str] = []
@@ -545,7 +531,9 @@ def build_export_source(cells: list[ExecutionCell]) -> str:
     _append_line(lines, "using namespace std;")
     _append_line(lines)
 
-    has_statements = any(part.statements for part in parts)
+    main_parts = [part for part in parts if part.main_function]
+    passthrough_main = len(main_parts) == 1 and not any(part.statements for part in parts)
+
     for cell_index, cell in enumerate(cells, start=1):
         if cell.type == "markdown" and cell.source.strip():
             _append_markdown_comment(lines, cell.source, cell_index)
@@ -553,27 +541,43 @@ def build_export_source(cells: list[ExecutionCell]) -> str:
             continue
 
         part = parts_by_id.get(cell.id)
-        if not part or not part.globals:
+        kept = globals_by_cell.get(cell.id, []) if part else []
+        if not kept:
             continue
         _append_line(lines, f"// ===== Cell {cell_index} globals =====")
-        for chunk in part.globals:
-            if part.main_function and chunk.start_line == part.main_function.start_line:
+        for chunk in kept:
+            if passthrough_main and part.main_function and chunk.start_line == part.main_function.start_line:
                 lines.extend(part.main_function.text.splitlines())
             else:
                 lines.extend(chunk.text.splitlines())
         _append_line(lines)
 
-    if has_statements:
-        _append_line(lines, "int main() {")
-        for cell_index, cell in enumerate(cells, start=1):
-            part = parts_by_id.get(cell.id)
-            if not part or not part.statements:
-                continue
-            _append_line(lines, f"    // ===== Cell {cell_index} =====")
-            for chunk in part.statements:
-                for raw in chunk.text.splitlines():
-                    _append_line(lines, f"    {raw}")
-            _append_line(lines)
+    if passthrough_main:
+        return "\n".join(lines).rstrip() + "\n"
+
+    needs_argv = any(_main_parameter_count(part.main_function.text) == 2 for part in main_parts)
+    body: list[str] = []
+    for cell_index, cell in enumerate(cells, start=1):
+        part = parts_by_id.get(cell.id)
+        if not part or (not part.statements and not part.main_function):
+            continue
+        body.append(f"    // ===== Cell {cell_index} =====")
+        body.append("    {")
+        for chunk in part.statements:
+            for raw in chunk.text.splitlines():
+                body.append(f"        {raw}")
+        if part.main_function:
+            name = _existing_user_main_name(part.main_function.text) or _main_function_name(part.cell.id)
+            if _main_parameter_count(part.main_function.text) == 2:
+                body.append(f"        {name}(argc, argv);")
+            else:
+                body.append(f"        {name}();")
+        body.append("    }")
+        body.append("")
+
+    if body:
+        _append_line(lines, "int main(int argc, char** argv) {" if needs_argv else "int main() {")
+        lines.extend(body)
         _append_line(lines, "    return 0;")
         _append_line(lines, "}")
 

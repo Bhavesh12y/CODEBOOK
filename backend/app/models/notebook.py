@@ -4,12 +4,12 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from app.models.execution import ExecutionDiagnostic
+from app.models.execution import BuildOptions, ExecutionDiagnostic
 
 
 CellType = Literal["code", "markdown"]
 CellStatus = Literal["idle", "running", "success", "error", "stopped"]
-OutputType = Literal["stdout", "stderr", "error", "markdown", "input"]
+OutputType = Literal["stdout", "stderr", "error", "markdown", "input", "display", "notice"]
 
 
 def utc_now() -> str:
@@ -20,8 +20,10 @@ def utc_now() -> str:
 
 class CellOutput(BaseModel):
     type: OutputType
-    text: str
+    text: str = ""
     diagnostics: list[ExecutionDiagnostic] = Field(default_factory=list)
+    mime: str | None = None  # for type == "display"
+    data: str | None = None  # base64 image or html/markdown text
 
 
 class NotebookCell(BaseModel):
@@ -38,6 +40,7 @@ class NotebookMetadata(BaseModel):
     name: str = "Untitled"
     description: str = ""
     language: str = "cpp"
+    buildOptions: BuildOptions | None = None
     createdAt: str = Field(default_factory=utc_now)
     updatedAt: str = Field(default_factory=utc_now)
 

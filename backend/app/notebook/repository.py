@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import shutil
+import tempfile
 import uuid
 from pathlib import Path
 
@@ -14,7 +17,7 @@ from app.notebook.exporter import export_notebook_cpp, export_notebook_cppnb, ex
 
 
 IGNORE_DIRS = {".git", ".venv", "node_modules", "__pycache__", ".pytest_cache", "dist", ".vite"}
-VISIBLE_EXTENSIONS = {".cppnb", ".cbnb", ".cpp", ".hpp", ".h", ".c", ".py", ".java", ".md", ".txt", ".json"}
+VISIBLE_EXTENSIONS = {".cppnb", ".cbnb", ".ipynb", ".cpp", ".hpp", ".h", ".c", ".py", ".java", ".md", ".txt", ".json"}
 
 
 def _dump_model(model: object) -> dict:
@@ -32,6 +35,28 @@ class NotebookFormatError(ValueError):
     pass
 
 
+NOTEBOOK_FORMAT_VERSION = 2
+SEED_MARKER = ".codebook-examples-seeded"
+
+
+def atomic_write_text(path: Path, content: str) -> None:
+    """Write via a temp file + rename so a crash never leaves a half-written notebook."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_name, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
 class NotebookRepository:
     def __init__(self, settings: Settings | None = None) -> None:
         self.settings = settings or get_settings()
@@ -39,7 +64,6 @@ class NotebookRepository:
         self.notebooks_dir = self.settings.notebooks_dir.resolve()
         self.examples_dir = self.settings.examples_dir.resolve()
         self.notebooks_dir.mkdir(parents=True, exist_ok=True)
-        self.examples_dir.mkdir(parents=True, exist_ok=True)
 
     def list(self) -> list[NotebookSummary]:
         summaries: list[NotebookSummary] = []
@@ -75,10 +99,15 @@ class NotebookRepository:
             raise FileNotFoundError(notebook_id)
         try:
             payload = json.loads(path.read_text(encoding="utf-8"))
-            if path.suffix == ".cppnb" or not payload.get("metadata", {}).get("language"):
-                if "metadata" not in payload:
-                    payload["metadata"] = {}
-                payload["metadata"]["language"] = "cpp"
+            if not isinstance(payload, dict):
+                raise TypeError("Notebook file must contain a JSON object.")
+            metadata = payload.setdefault("metadata", {})
+            if not isinstance(metadata, dict):
+                raise TypeError("Notebook metadata must be an object.")
+            # Legacy .cppnb files predate multi-language support: default to
+            # C++ only when no language was recorded.
+            if not metadata.get("language"):
+                metadata["language"] = "cpp"
             notebook = NotebookDocument(**payload)
         except (json.JSONDecodeError, ValidationError, TypeError) as exc:
             raise NotebookFormatError(f"Malformed notebook file: {path.name}") from exc
@@ -107,15 +136,13 @@ class NotebookRepository:
             resolved_id = f"{resolved_id}-{uuid.uuid4().hex[:6]}"
             path = (self.notebooks_dir / f"{resolved_id}.cbnb").resolve()
 
-        if not hasattr(notebook, "version") or not notebook.version:
-            notebook.version = 2
-
+        notebook.version = NOTEBOOK_FORMAT_VERSION
         now = utc_now()
         if not notebook.metadata.createdAt:
             notebook.metadata.createdAt = now
         notebook.metadata.updatedAt = now
         notebook.id = resolved_id
-        path.write_text(json.dumps(_dump_model(notebook), indent=2), encoding="utf-8")
+        atomic_write_text(path, json.dumps(_dump_model(notebook), indent=2))
         return notebook
 
     def delete(self, notebook_id: str) -> None:
@@ -139,7 +166,7 @@ class NotebookRepository:
         notebook.id = target_id
         notebook.metadata.name = name.strip() or notebook.metadata.name
         notebook.metadata.updatedAt = utc_now()
-        target_path.write_text(json.dumps(_dump_model(notebook), indent=2), encoding="utf-8")
+        atomic_write_text(target_path, json.dumps(_dump_model(notebook), indent=2))
         if target_path.resolve() != current_path.resolve():
             current_path.unlink()
         return notebook
@@ -174,6 +201,7 @@ class NotebookRepository:
         return self.save(notebook)
         
     def import_cpp(self, filename: str, source: str) -> NotebookDocument:
+        """Backwards-compatible alias of :meth:`import_source`."""
         return self.import_source(filename, source)
 
     def export_cpp(self, notebook_id: str) -> str:
@@ -193,6 +221,28 @@ class NotebookRepository:
         return self._children_for(self.workspace_dir, depth=0, max_depth=max_depth)
 
     def ensure_examples(self) -> None:
+        """Seed sample notebooks into a fresh workspace (once).
+
+        Bundled examples (``examples/`` in the repo / installer resources) are
+        copied the first time; afterwards the user may delete them freely.
+        """
+        marker = self.notebooks_dir / SEED_MARKER
+        if marker.exists():
+            return
+        bundled = self.settings.bundled_examples_dir
+        if bundled.is_dir() and bundled.resolve() != self.notebooks_dir:
+            for source in sorted(bundled.glob("*.cbnb")):
+                target = self.notebooks_dir / source.name
+                legacy = target.with_suffix(".cppnb")
+                if not target.exists() and not legacy.exists():
+                    shutil.copyfile(source, target)
+        self._ensure_builtin_examples()
+        try:
+            marker.write_text("seeded\n", encoding="utf-8")
+        except OSError:
+            pass
+
+    def _ensure_builtin_examples(self) -> None:
         examples = {
             "hello-world": {
                 "language": "cpp",
@@ -228,6 +278,8 @@ class NotebookRepository:
             path_cbnb = self.notebooks_dir / f"{name}.cbnb"
             path_cppnb = self.notebooks_dir / f"{name}.cppnb"
             if path_cbnb.exists() or path_cppnb.exists():
+                continue
+            if any(self.notebooks_dir.glob(f"{name}*.cbnb")):
                 continue
             notebook = NotebookDocument(
                 id=name,
