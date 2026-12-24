@@ -11,7 +11,17 @@ permissions:
 
 jobs:
   build-mac:
-    runs-on: macos-latest
+    # The bundled backend is a native PyInstaller binary, so each architecture is
+    # built on a Mac of that architecture (an arm64 backend cannot run on Intel).
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-latest
+          - arch: x64
+            runner: macos-15-intel
+    runs-on: ${{ matrix.runner }}
     permissions:
       contents: write
 
@@ -37,7 +47,7 @@ jobs:
           python3 -m venv .venv
           source .venv/bin/activate
           pip install --upgrade pip
-          pip install -r backend/requirements.txt pyinstaller
+          pip install -r backend/requirements-dev.txt
 
       - name: Build macOS DMG and Publish to GitHub Release
         env:
@@ -47,13 +57,16 @@ jobs:
         run: |
           source .venv/bin/activate
           npm run build
+          npm run docs:build
           npm run desktop:backend
-          chmod +x desktop-dist/backend/cppbook-backend || true
-          npx electron-builder --mac --publish always
+          chmod +x desktop-dist/backend/codebook-backend || true
+          npx electron-builder --mac --${{ matrix.arch }} --publish always
 
       - name: Upload DMG Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: CppBook-macOS-DMG
-          path: installer-release/*.dmg
+          name: CodeBook-macOS-${{ matrix.arch }}
+          path: |
+            installer-release/*.dmg
+            installer-release/*.zip
           if-no-files-found: error

@@ -42,7 +42,7 @@ jobs:
           python3 -m venv .venv
           source .venv/bin/activate
           pip install --upgrade pip
-          pip install -r backend/requirements.txt pyinstaller
+          pip install -r backend/requirements-dev.txt
 
       - name: Build Linux AppImage and Publish to GitHub Release
         env:
@@ -51,13 +51,14 @@ jobs:
         run: |
           source .venv/bin/activate
           npm run build
+          npm run docs:build
           npm run desktop:backend
-          chmod +x desktop-dist/backend/cppbook-backend || true
+          chmod +x desktop-dist/backend/codebook-backend || true
           npx electron-builder --linux --publish always
 
       - name: Upload AppImage Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: CppBook-Linux-AppImage
+          name: CodeBook-Linux-AppImage
           path: installer-release/*.AppImage
           if-no-files-found: error
