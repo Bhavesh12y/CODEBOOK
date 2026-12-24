@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "id": "hello-c",
+  "id": null,
   "metadata": {
     "name": "Hello C",
     "description": "",
@@ -27,5 +27,6 @@
       "status": "idle",
       "executionTime": null
     }
-  ]
+  ],
+  "formatVersion": 2
 }

@@ -1,10 +1,11 @@
 {
   "version": 1,
-  "id": "hello-world",
+  "id": null,
   "metadata": {
     "name": "Hello World",
     "createdAt": "2026-08-16T09:05:04.812833+00:00",
-    "updatedAt": "2026-08-16T09:05:04.813087+00:00"
+    "updatedAt": "2026-08-16T09:05:04.813087+00:00",
+    "language": "cpp"
   },
   "cells": [
     {
@@ -25,5 +26,6 @@
       "status": "idle",
       "executionTime": null
     }
-  ]
+  ],
+  "formatVersion": 2
 }

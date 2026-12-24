@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "id": "cpp-testing",
+  "id": null,
   "metadata": {
     "name": "C++ Testing",
     "description": "Official C++ Testing test workspace with interactive I/O examples.",
@@ -45,5 +45,6 @@
       "status": "idle",
       "executionTime": null
     }
-  ]
+  ],
+  "formatVersion": 2
 }

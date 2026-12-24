@@ -18,3 +18,9 @@ __pycache__/
 backend/.coverage
 frontend/dist/
 notebooks/*.tmp
+
+# User notebooks live in the workspace; curated samples are in examples/
+notebooks/
+
+# Offline official docs pack (built by tools/docs/build_reference.py)
+docs-data/

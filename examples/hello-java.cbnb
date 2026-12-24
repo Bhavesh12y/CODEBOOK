@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "id": "hello-java",
+  "id": null,
   "metadata": {
     "name": "Hello Java",
     "description": "",
@@ -27,5 +27,6 @@
       "status": "idle",
       "executionTime": null
     }
-  ]
+  ],
+  "formatVersion": 2
 }

@@ -1,10 +1,11 @@
 {
   "version": 1,
-  "id": "stl-algorithms",
+  "id": null,
   "metadata": {
     "name": "Stl Algorithms",
     "createdAt": "2026-08-16T09:05:04.815051+00:00",
-    "updatedAt": "2026-08-16T09:05:04.815135+00:00"
+    "updatedAt": "2026-08-16T09:05:04.815135+00:00",
+    "language": "cpp"
   },
   "cells": [
     {
@@ -43,5 +44,6 @@
       "status": "idle",
       "executionTime": null
     }
-  ]
+  ],
+  "formatVersion": 2
 }

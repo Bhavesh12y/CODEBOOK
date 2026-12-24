@@ -1,10 +1,11 @@
 {
   "version": 1,
-  "id": "functions-and-classes",
+  "id": null,
   "metadata": {
     "name": "Functions And Classes",
     "createdAt": "2026-08-16T09:05:04.816225+00:00",
-    "updatedAt": "2026-08-16T09:05:04.816354+00:00"
+    "updatedAt": "2026-08-16T09:05:04.816354+00:00",
+    "language": "cpp"
   },
   "cells": [
     {
@@ -43,5 +44,6 @@
       "status": "idle",
       "executionTime": null
     }
-  ]
+  ],
+  "formatVersion": 2
 }
