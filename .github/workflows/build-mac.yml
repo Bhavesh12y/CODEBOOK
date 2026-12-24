@@ -2,6 +2,12 @@ name: Build macOS DMG
 
 on:
   workflow_dispatch:
+    inputs:
+      arch:
+        description: 'Which Mac build to make (rebuild one without redoing the other)'
+        type: choice
+        options: [both, arm64, x64]
+        default: both
   push:
     tags:
       - 'v*'
@@ -15,12 +21,10 @@ jobs:
     # built on a Mac of that architecture (an arm64 backend cannot run on Intel).
     strategy:
       fail-fast: false
+      # Pinned labels: macos-latest moves between images and can sit queued.
+      # A tag push has no inputs, so it builds both.
       matrix:
-        include:
-          - arch: arm64
-            runner: macos-latest
-          - arch: x64
-            runner: macos-15-intel
+        include: ${{ fromJSON(inputs.arch == 'arm64' && '[{"arch":"arm64","runner":"macos-15"}]' || inputs.arch == 'x64' && '[{"arch":"x64","runner":"macos-15-intel"}]' || '[{"arch":"arm64","runner":"macos-15"},{"arch":"x64","runner":"macos-15-intel"}]') }}
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: write
