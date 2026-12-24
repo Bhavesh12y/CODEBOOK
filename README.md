@@ -89,7 +89,7 @@ npm run docs:rebuild    # always rebuilds
 - Node.js: Version 20.0 or higher (for source development)
 - Python: Version 3.10 or higher (for backend source development)
 - Toolchains (install what you need):
-  - C/C++: GCC (g++), Clang (clang++), or MSVC
+  - C/C++: GCC (g++ / gcc) or Clang (clang++ / clang); on Windows, MinGW-w64 from MSYS2 or LLVM
   - Python: Python 3.10+
   - Java: Java JDK 17+ (the JShell kernel needs a full JDK, not just a JRE)
 - Optional extras:

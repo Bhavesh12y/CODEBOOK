@@ -433,7 +433,7 @@ export function SettingsPanel({ open, settings, onClose, onChange, keyStorage = 
 
           <section className="settings-section settings-note">
             <Sparkles className="h-4 w-4" />
-            <p>CodeBook never prints API keys in status text or error messages. The desktop build should move these local settings into the OS credential vault before public release.</p>
+            <p>CodeBook never prints API keys in status text or error messages, and sends each key only to its own provider. Where they are stored is shown under AI Provider above.</p>
           </section>
         </div>
 
