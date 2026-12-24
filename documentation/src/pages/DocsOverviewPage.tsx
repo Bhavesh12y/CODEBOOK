@@ -22,7 +22,7 @@ export const DocsOverviewPage: React.FC<DocsOverviewPageProps> = ({
             Documentation Overview
           </h1>
           <p className="text-base sm:text-lg text-slate-700 dark:text-slate-300 leading-relaxed font-medium">
-            In-depth guides, compiler toolchain setup, execution architecture, and developer references for CppBook.
+            In-depth guides, compiler toolchain setup, execution architecture, and developer references for CodeBook: C, C++, Java and Python notebooks, the Learn segment, and the desktop app.
           </p>
 
           {/* Quick Search */}

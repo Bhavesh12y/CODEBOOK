@@ -9,19 +9,96 @@ import {
   Terminal,
   ArrowRight,
   Code2,
-  Cpu,
-  Layers,
+  GraduationCap,
+  Library,
+  BarChart3,
+  LifeBuoy,
+  RefreshCw,
+  Sparkles,
 } from 'lucide-react';
 import { MonacoPreviewMock } from '../components/ui/MonacoPreviewMock';
 import { ExecutionFlowDiagram } from '../components/ui/Diagrams';
-import { GITHUB_REPO_URL } from '../data/downloadsData';
+import { CURRENT_VERSION, DOWNLOAD_ASSETS, WINDOWS_FILE, detectUserPlatform } from '../data/downloadsData';
 
 interface HomePageProps {
   onNavigate: (route: string) => void;
 }
 
+const LANGUAGES = [
+  { name: 'C', how: 'gcc or clang' },
+  { name: 'C++', how: 'g++ or clang++' },
+  { name: 'Java', how: 'JShell from your JDK' },
+  { name: 'Python', how: 'Your Python 3' },
+];
+
+const FEATURES = [
+  {
+    icon: Code2,
+    title: 'Four languages, one notebook',
+    text: 'C, C++, Java and Python, each on its real compiler or interpreter. Variables, functions and classes carry over from cell to cell, and export, import and hints follow the notebook language.',
+    link: '/docs/features#feature-languages',
+    linkText: 'How each language runs',
+  },
+  {
+    icon: GraduationCap,
+    title: 'Learn with Alpha',
+    text: '22 topics in 5 modules, from printing output to inheritance, in all four languages. A practice notebook sits next to every lesson, challenges are checked on the real compiler, and Alpha answers questions offline.',
+    link: '/docs/learn',
+    linkText: 'Tour the Learn segment',
+  },
+  {
+    icon: Library,
+    title: 'Official docs, offline',
+    text: 'cppreference for C and C++ and docs.python.org for Python ship with the app, searchable without internet. Java reads the Javadoc of the JDK on your computer. Every example has a Try it button.',
+    link: '/docs/learn#official-docs',
+    linkText: 'About the docs pack',
+  },
+  {
+    icon: BarChart3,
+    title: 'Python for data',
+    text: 'Read a CSV with pandas, see the DataFrame as a table and the chart from matplotlib right under the cell. Install packages with %pip install, and open or save Jupyter .ipynb notebooks.',
+    link: '/docs/user-guide#python-data',
+    linkText: 'CSV, pandas and charts',
+  },
+  {
+    icon: LifeBuoy,
+    title: 'Help when code fails',
+    text: 'A rule-based explainer turns compiler and runtime errors into plain words, often with a one-click fix, without a key or internet. Add your own free Groq or Gemini key for Fix, Explain and chat.',
+    link: '/docs/features#feature-error-help',
+    linkText: 'Error help and AI',
+  },
+  {
+    icon: RefreshCw,
+    title: 'Updates itself',
+    text: 'Windows and Linux builds download new versions in the background and install them on restart. macOS shows when a new version is out. No account, no telemetry.',
+    link: '/docs/installation#updates',
+    linkText: 'How updates work',
+  },
+];
+
+const SHOWCASE = [
+  {
+    image: './images/app-learn.png',
+    title: 'A lesson on the left, your notebook on the right',
+    text: 'Pick a language at the top and the same lesson is told in it. Try it puts the example in the practice notebook and runs it. Alpha walks to what it is talking about and reacts to your runs.',
+  },
+  {
+    image: './images/app-python-data.png',
+    title: 'CSV in, table and chart out',
+    text: 'pd.read_csv, a groupby and a plot: the DataFrame renders as a table and the matplotlib figure shows under the cell, in every theme.',
+  },
+  {
+    image: './images/app-error-help.png',
+    title: 'Errors explained in plain words',
+    text: 'The hint card says what went wrong and where. Many hints come with a fix button; Fix with AI and Explain with AI are there when you add a key.',
+  },
+];
+
 export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
   const [activeFaq, setActiveFaq] = useState<number | null>(null);
+  const userPlatform = detectUserPlatform();
+  const recommended =
+    DOWNLOAD_ASSETS.find((asset) => asset.platform === userPlatform) ?? DOWNLOAD_ASSETS[0];
 
   const toggleFaq = (index: number) => {
     setActiveFaq(activeFaq === index ? null : index);
@@ -29,53 +106,64 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
 
   const faqs = [
     {
-      q: 'Does CppBook require Python or Node.js to be pre-installed?',
-      a: 'No. The standalone desktop installers (Windows NSIS .exe, macOS .dmg, Linux AppImage) bundle all runtime dependencies automatically via PyInstaller and Electron. You only need a native C++ compiler (such as GCC/MinGW, Clang, or MSVC) on your PATH to compile and execute C++ code.',
+      q: 'What happened to CppBook?',
+      a: 'CppBook is now CodeBook. It began as a C++ notebook; with C, Java and Python added, the old name no longer fit. Version 2.0.0 is the first CodeBook release. It installs as a new app next to CppBook, and your .cppnb notebooks open in it (Open Local, or see Moving from CppBook in Getting Started).',
     },
     {
-      q: 'Can I use CppBook completely offline?',
-      a: 'Yes, 100%. CppBook executes C++ locally on your machine via direct OS subprocess calls. No cloud servers, telemetry, or network connections are used during code compilation or execution.',
+      q: 'Do I need Python, Node.js or a compiler installed?',
+      a: 'Node.js and the app\'s own Python backend are bundled. To run code you need the toolchain of the language you use: GCC or Clang for C/C++, a JDK 17+ for Java, Python 3 for Python notebooks. When one is missing, CodeBook shows the install steps for your system and a Re-check button.',
     },
     {
-      q: 'How does state persistence work across notebook cells in C++?',
-      a: 'CppBook uses a compile-and-replay engine. When executing a cell, preceding includes, classes, structs, functions, and variable declarations are synthesized into a temporary translation unit and compiled with native optimization flags, replaying prior state silently while displaying output exclusively for the active target cell.',
+      q: 'Can I do data analysis with CSV files in Python?',
+      a: 'Yes. Run %pip install pandas matplotlib once in a Python cell, then read your file with pd.read_csv("data.csv"). DataFrames show as tables, plt.show() draws the chart under the cell, and the last expression of a cell is displayed automatically. Relative paths are read from the notebooks folder.',
     },
     {
-      q: 'Can I write standard "int main()" functions in notebook cells?',
-      a: 'Yes. CppBook includes an AST symbol rewriter that isolates user-defined main() functions into cell execution hooks, preventing multiple-definition symbol collisions while allowing full standard competitive programming templates.',
+      q: 'Do I need an AI key?',
+      a: 'No. Learn, Alpha\'s answers, the offline docs and the error explainer all work without a key or internet. A free Groq or Google Gemini key adds Fix / Explain / Optimize, notebook chat and AI answers in Alpha. Keys stay on your computer, encrypted by the OS, and go only to the provider you choose.',
     },
     {
-      q: 'Is CppBook open source and free for commercial use?',
-      a: 'Yes. CppBook is released as open-source software under the permissive MIT License. You can freely inspect, modify, and build upon the source code.',
+      q: 'Can I use CodeBook completely offline?',
+      a: 'Yes. Code runs on your own machine through your local toolchains, and the documentation pack is bundled. The only network calls are the update check (GitHub Releases) and AI requests you turn on yourself.',
+    },
+    {
+      q: 'Is CodeBook free?',
+      a: 'Yes. CodeBook is free and its source code is on GitHub.',
     },
   ];
 
   return (
     <div className="min-h-screen relative">
-      {/* Subtle Platinum ambient glow orb in dark mode */}
+      {/* Subtle ambient glow in dark mode */}
       <div className="hidden dark:block absolute top-8 left-1/2 -translate-x-1/2 w-[750px] h-[380px] bg-slate-200/5 rounded-full blur-[150px] pointer-events-none" />
 
-      {/* Hero Section */}
+      {/* Hero */}
       <section className="relative mx-auto max-w-[1400px] px-6 lg:px-12 pt-16 sm:pt-24 pb-24 space-y-12">
-        {/* Centered Hero Typography */}
         <div className="text-center max-w-3xl mx-auto space-y-5">
+          <button
+            type="button"
+            onClick={() => onNavigate('/releases')}
+            className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full border border-slate-300 dark:border-white/15 bg-white/70 dark:bg-white/5 text-xs font-semibold text-slate-800 dark:text-slate-200 hover:border-slate-400 dark:hover:border-white/30 transition-colors cursor-pointer"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>CppBook is now CodeBook &middot; {CURRENT_VERSION}</span>
+            <ArrowRight className="w-3.5 h-3.5" />
+          </button>
+
           <h1 className="text-4xl sm:text-5xl lg:text-6xl font-black tracking-tight text-slate-950 dark:text-white leading-[1.1]">
             Write. Run. Learn.
             <br />
-            <span className="text-gradient-platinum">All in one C++ notebook.</span>
+            <span className="text-gradient-platinum">C, C++, Java and Python in one notebook.</span>
           </h1>
 
           <p className="text-base sm:text-lg text-slate-700 dark:text-slate-300 leading-relaxed max-w-2xl mx-auto font-medium">
-            CppBook is a local Jupyter-like notebook IDE designed for C++. Write executable code cells, Markdown notes, real-time native compiler execution, and persistent multi-cell state.
+            CodeBook is a local, Jupyter-like notebook for four languages. Run cells on your own compilers, learn each language side by side with Alpha, and read the official documentation without internet.
           </p>
         </div>
 
-        {/* 3D Realistic Parallax Mockup (Hero Centerpiece) */}
         <div className="max-w-5xl mx-auto">
           <MonacoPreviewMock />
         </div>
 
-        {/* Action CTAs (Below 3D IDE element) */}
         <div className="text-center space-y-4 pt-2">
           <div className="flex flex-wrap items-center justify-center gap-4">
             <button
@@ -84,7 +172,7 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
               className="flex items-center gap-2.5 px-8 py-3.5 rounded-xl bg-slate-950 dark:bg-white text-white dark:text-slate-950 font-bold text-base hover:bg-slate-800 dark:hover:bg-slate-100 transition-all shadow-md active:scale-95"
             >
               <Download className="w-5 h-5" />
-              <span>Download CppBook</span>
+              <span>Download CodeBook</span>
             </button>
 
             <button
@@ -103,205 +191,215 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
         </div>
       </section>
 
-      {/* Feature Highlights Grid */}
-      <section className="relative mx-auto max-w-[1400px] px-6 lg:px-12 py-20 border-t border-slate-200 dark:border-white/10">
-        <div className="text-center max-w-2xl mx-auto mb-14 space-y-3">
-          <h2 className="text-3xl font-black text-slate-950 dark:text-white tracking-tight">
-            Crafted for Modern C++ Workflows
-          </h2>
-          <p className="text-slate-600 dark:text-slate-400 text-sm sm:text-base">
-            Everything you need to experiment, prototype algorithms, solve DSA problems, and document complex C++ code.
-          </p>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-          {/* Card 1 */}
-          <div className="doc-card rounded-2xl p-7 flex flex-col justify-between space-y-6">
-            <div className="space-y-3">
-              <div className="w-10 h-10 rounded-xl bg-slate-100 dark:bg-white/10 flex items-center justify-center text-slate-900 dark:text-white">
-                <Code2 className="w-5 h-5" />
-              </div>
-              <h3 className="text-lg font-bold text-slate-950 dark:text-white">Monaco Editor Integration</h3>
-              <p className="text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
-                Industrial syntax highlighting, bracket colorization, code folding, minimap navigation, and C++ editing powered by Monaco.
-              </p>
+      {/* Languages strip */}
+      <section className="relative mx-auto max-w-[1400px] px-6 lg:px-12 pb-16">
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+          {LANGUAGES.map((lang) => (
+            <div key={lang.name} className="doc-card rounded-2xl px-6 py-5 flex items-center justify-between">
+              <span className="text-2xl font-black text-slate-950 dark:text-white tracking-tight">{lang.name}</span>
+              <span className="text-xs font-mono text-slate-600 dark:text-slate-400 text-right">{lang.how}</span>
             </div>
-
-            <button
-              type="button"
-              onClick={() => onNavigate('/docs/features')}
-              className="flex items-center gap-1.5 text-xs font-bold text-slate-950 dark:text-slate-200 hover:underline pt-2"
-            >
-              <span>Read editor documentation</span>
-              <ArrowRight className="w-3.5 h-3.5" />
-            </button>
-          </div>
-
-          {/* Card 2 */}
-          <div className="doc-card rounded-2xl p-7 flex flex-col justify-between space-y-6">
-            <div className="space-y-3">
-              <div className="w-10 h-10 rounded-xl bg-slate-100 dark:bg-white/10 flex items-center justify-center text-slate-900 dark:text-white">
-                <Cpu className="w-5 h-5" />
-              </div>
-              <h3 className="text-lg font-bold text-slate-950 dark:text-white">Real-time Native Execution</h3>
-              <p className="text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
-                Execute C++ code snippets instantly with your native system compiler, viewing stdout, stderr, exit codes, and diagnostics.
-              </p>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => onNavigate('/docs/features')}
-              className="flex items-center gap-1.5 text-xs font-bold text-slate-950 dark:text-slate-200 hover:underline pt-2"
-            >
-              <span>Explore execution engine</span>
-              <ArrowRight className="w-3.5 h-3.5" />
-            </button>
-          </div>
-
-          {/* Card 3 */}
-          <div className="doc-card rounded-2xl p-7 flex flex-col justify-between space-y-6">
-            <div className="space-y-3">
-              <div className="w-10 h-10 rounded-xl bg-slate-100 dark:bg-white/10 flex items-center justify-center text-slate-900 dark:text-white">
-                <Layers className="w-5 h-5" />
-              </div>
-              <h3 className="text-lg font-bold text-slate-950 dark:text-white">Persistent Execution State</h3>
-              <p className="text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
-                Variables, classes, and functions remain active across multiple cells, enabling complex multi-step development and algorithm staging.
-              </p>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => onNavigate('/docs/features')}
-              className="flex items-center gap-1.5 text-xs font-bold text-slate-950 dark:text-slate-200 hover:underline pt-2"
-            >
-              <span>Learn how state persists</span>
-              <ArrowRight className="w-3.5 h-3.5" />
-            </button>
-          </div>
+          ))}
         </div>
       </section>
 
-      {/* Execution Pipeline Flowchart */}
+      {/* Rename notice */}
+      <section className="relative mx-auto max-w-[1400px] px-6 lg:px-12 pb-20">
+        <div className="rounded-3xl border border-slate-200 dark:border-white/15 bg-slate-50 dark:bg-[#10131b] p-8 sm:p-10 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
+          <div className="space-y-2 max-w-3xl">
+            <div className="text-xs font-mono font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">New name</div>
+            <h2 className="text-2xl sm:text-3xl font-black text-slate-950 dark:text-white tracking-tight">
+              CppBook is now CodeBook
+            </h2>
+            <p className="text-sm sm:text-base text-slate-700 dark:text-slate-300 leading-relaxed">
+              It started as a notebook for C++. Now that it runs C, Java and Python too, and teaches all four, it has a name that fits. Version 2.0.0 is the first CodeBook release; your <code>.cppnb</code> notebooks open in it.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate('/docs/get-started#moving-from-cppbook')}
+            className="shrink-0 flex items-center gap-2 px-6 py-3 rounded-xl border border-slate-300 dark:border-white/15 bg-white dark:bg-[#0b0d13] hover:border-slate-400 dark:hover:border-white/30 text-slate-900 dark:text-white font-bold text-sm transition-colors"
+          >
+            <span>Moving from CppBook</span>
+            <ArrowRight className="w-4 h-4" />
+          </button>
+        </div>
+      </section>
+
+      {/* Feature grid */}
+      <section className="relative mx-auto max-w-[1400px] px-6 lg:px-12 py-20 border-t border-slate-200 dark:border-white/10">
+        <div className="text-center max-w-2xl mx-auto mb-14 space-y-3">
+          <h2 className="text-3xl font-black text-slate-950 dark:text-white tracking-tight">
+            What&rsquo;s inside
+          </h2>
+          <p className="text-slate-600 dark:text-slate-400 text-sm sm:text-base">
+            For learning a first language, practising DSA, exploring data, or preparing course material.
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+          {FEATURES.map((feature) => {
+            const Icon = feature.icon;
+            return (
+              <div key={feature.title} className="doc-card rounded-2xl p-7 flex flex-col justify-between space-y-6">
+                <div className="space-y-3">
+                  <div className="w-10 h-10 rounded-xl bg-slate-100 dark:bg-white/10 flex items-center justify-center text-slate-900 dark:text-white">
+                    <Icon className="w-5 h-5" />
+                  </div>
+                  <h3 className="text-lg font-bold text-slate-950 dark:text-white">{feature.title}</h3>
+                  <p className="text-sm text-slate-700 dark:text-slate-300 leading-relaxed">{feature.text}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onNavigate(feature.link)}
+                  className="flex items-center gap-1.5 text-xs font-bold text-slate-950 dark:text-slate-200 hover:underline pt-2"
+                >
+                  <span>{feature.linkText}</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* Real screenshots */}
+      <section className="relative mx-auto max-w-[1400px] px-6 lg:px-12 py-20 border-t border-slate-200 dark:border-white/10 space-y-16">
+        <div className="text-center max-w-2xl mx-auto space-y-3">
+          <h2 className="text-3xl font-black text-slate-950 dark:text-white tracking-tight">See it in the app</h2>
+          <p className="text-slate-600 dark:text-slate-400 text-sm sm:text-base">Screenshots of CodeBook {CURRENT_VERSION} on Windows.</p>
+        </div>
+        {SHOWCASE.map((item, index) => (
+          <div
+            key={item.title}
+            className={`grid grid-cols-1 lg:grid-cols-5 gap-8 items-center ${index % 2 === 1 ? 'lg:[&>*:first-child]:order-2' : ''}`}
+          >
+            <div className="lg:col-span-3 rounded-2xl overflow-hidden border border-slate-200 dark:border-white/10 shadow-[0_20px_60px_rgba(0,0,0,0.15)] dark:shadow-[0_30px_80px_rgba(0,0,0,0.6)] bg-[#0b0d13]">
+              <img src={item.image} alt={item.title} loading="lazy" className="w-full h-auto block" />
+            </div>
+            <div className="lg:col-span-2 space-y-3">
+              <h3 className="text-2xl font-black text-slate-950 dark:text-white tracking-tight">{item.title}</h3>
+              <p className="text-sm sm:text-base text-slate-700 dark:text-slate-300 leading-relaxed">{item.text}</p>
+            </div>
+          </div>
+        ))}
+      </section>
+
+      {/* How code runs */}
       <section className="relative mx-auto max-w-[1400px] px-6 lg:px-12 py-20 border-t border-slate-200 dark:border-white/10">
         <div className="text-center max-w-2xl mx-auto mb-12 space-y-3">
           <h2 className="text-3xl font-black text-slate-950 dark:text-white tracking-tight">
-            How Code Executes
+            How code runs
           </h2>
           <p className="text-slate-600 dark:text-slate-400 text-sm sm:text-base">
-            A transparent look at the compile-and-replay pipeline and code synthesis engine.
+            Python and Java keep a live session per notebook; C and C++ are compiled and replayed.
           </p>
         </div>
 
         <ExecutionFlowDiagram />
       </section>
 
-      {/* Quick Start 4-Step */}
+      {/* Quick start */}
       <section className="relative mx-auto max-w-[1400px] px-6 lg:px-12 py-20 border-t border-slate-200 dark:border-white/10">
         <div className="text-center max-w-2xl mx-auto mb-12 space-y-3">
           <h2 className="text-3xl font-black text-slate-950 dark:text-white tracking-tight">
-            Getting Started in 4 Steps
+            Getting started in 4 steps
           </h2>
           <p className="text-slate-600 dark:text-slate-400 text-sm sm:text-base">
-            From setup to running your first interactive C++ notebook cell.
+            From download to your first running cell.
           </p>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
-          <div className="doc-card rounded-2xl p-6 space-y-2">
-            <div className="text-xs font-mono text-slate-500 font-bold">STEP 1</div>
-            <h4 className="text-base font-bold text-slate-950 dark:text-white">Download Installer</h4>
-            <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">Download the standalone installer for Windows, macOS, or Linux.</p>
-          </div>
-
-          <div className="doc-card rounded-2xl p-6 space-y-2">
-            <div className="text-xs font-mono text-slate-500 font-bold">STEP 2</div>
-            <h4 className="text-base font-bold text-slate-950 dark:text-white">Verify Compiler</h4>
-            <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">Ensure a standard C++ compiler (GCC, Clang, or MSVC) is installed.</p>
-          </div>
-
-          <div className="doc-card rounded-2xl p-6 space-y-2">
-            <div className="text-xs font-mono text-slate-500 font-bold">STEP 3</div>
-            <h4 className="text-base font-bold text-slate-950 dark:text-white">Create Notebook</h4>
-            <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">Launch CppBook and click &ldquo;New Notebook&rdquo; to start a clean session.</p>
-          </div>
-
-          <div className="doc-card rounded-2xl p-6 space-y-2">
-            <div className="text-xs font-mono text-slate-500 dark:text-slate-400 font-bold">STEP 4</div>
-            <h4 className="text-base font-bold text-slate-950 dark:text-white">Run Cell</h4>
-            <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">Type C++ code and press Shift+Enter to compile and run immediately.</p>
-          </div>
+          {[
+            ['Download', 'Get the installer for Windows, macOS or Linux.'],
+            ['Install a toolchain', 'GCC or Clang for C/C++, a JDK for Java, Python 3 for Python. CodeBook tells you if one is missing.'],
+            ['Create a notebook', 'Click New Notebook and pick the language, or open Learn to start with a lesson.'],
+            ['Run a cell', 'Type code and press Shift+Enter to run it and move to the next cell.'],
+          ].map(([title, text], index) => (
+            <div key={title} className="doc-card rounded-2xl p-6 space-y-2">
+              <div className="text-xs font-mono text-slate-500 dark:text-slate-400 font-bold">STEP {index + 1}</div>
+              <h4 className="text-base font-bold text-slate-950 dark:text-white">{title}</h4>
+              <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">{text}</p>
+            </div>
+          ))}
         </div>
       </section>
 
-      {/* Downloads Section */}
+      {/* Downloads */}
       <section className="relative mx-auto max-w-[1400px] px-6 lg:px-12 py-20 border-t border-slate-200 dark:border-white/10">
         <div className="rounded-3xl border border-slate-200 dark:border-white/15 bg-slate-50 dark:bg-[#10131b] p-8 sm:p-12 text-center space-y-8 shadow-sm">
           <div className="max-w-2xl mx-auto space-y-3">
             <h2 className="text-3xl font-black text-slate-950 dark:text-white tracking-tight">
-              Download CppBook
+              Download CodeBook {CURRENT_VERSION}
             </h2>
             <p className="text-slate-700 dark:text-slate-300 text-sm sm:text-base">
-              Get the standalone desktop package for Windows, macOS, or Linux. Standalone installers bundle all runtime dependencies.
+              Desktop installers for Windows, macOS and Linux, with the backend and the documentation pack bundled.
             </p>
           </div>
 
           <div className="max-w-xl mx-auto space-y-3">
-            <button
-              type="button"
-              onClick={() => onNavigate('/downloads')}
+            <a
+              href={recommended.downloadUrl}
               className="w-full flex items-center justify-between p-4 sm:p-5 rounded-2xl bg-slate-950 dark:bg-white text-white dark:text-slate-950 font-bold text-base hover:bg-slate-800 dark:hover:bg-slate-100 transition-all group shadow-md active:scale-95"
             >
               <div className="flex items-center gap-3.5 text-left">
                 <div className="p-2 rounded-xl bg-white/10 dark:bg-slate-100 text-white dark:text-slate-950">
-                  <Monitor className="w-6 h-6" />
+                  {recommended.platform === 'macos' ? (
+                    <Apple className="w-6 h-6" />
+                  ) : recommended.platform === 'linux' ? (
+                    <Terminal className="w-6 h-6" />
+                  ) : (
+                    <Monitor className="w-6 h-6" />
+                  )}
                 </div>
                 <div>
                   <div className="text-base font-bold flex items-center gap-2 text-white dark:text-slate-950">
-                    <span>Windows 64-bit</span>
+                    <span>{recommended.platformName}</span>
                     <span className="text-[11px] px-2 py-0.5 rounded-full bg-white/20 dark:bg-slate-200 font-mono font-normal">
-                      Recommended
+                      For this computer
                     </span>
                   </div>
                   <div className="text-xs text-slate-300 dark:text-slate-600 font-normal">
-                    NSIS Installer &middot; CppBook.Setup.1.0.0.exe
+                    {recommended.fileType} &middot; {recommended.filename} &middot; {recommended.size}
                   </div>
                 </div>
               </div>
               <Download className="w-5 h-5 text-white dark:text-slate-950" />
-            </button>
+            </a>
 
-            <div className="grid grid-cols-2 gap-3">
-              <button
-                type="button"
-                onClick={() => onNavigate('/downloads')}
-                className="flex items-center justify-center gap-2 p-3.5 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0b0d13] hover:border-slate-300 dark:hover:border-white/20 text-slate-900 dark:text-white text-sm font-semibold transition-colors shadow-sm"
-              >
-                <Apple className="w-4 h-4" />
-                <span>macOS (ARM/Intel)</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => onNavigate('/downloads')}
-                className="flex items-center justify-center gap-2 p-3.5 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0b0d13] hover:border-slate-300 dark:hover:border-white/20 text-slate-900 dark:text-white text-sm font-semibold transition-colors shadow-sm"
-              >
-                <Terminal className="w-4 h-4" />
-                <span>Linux (AppImage)</span>
-              </button>
+            <div className="grid grid-cols-3 gap-3">
+              {[
+                { label: 'Windows', icon: Monitor },
+                { label: 'macOS', icon: Apple },
+                { label: 'Linux', icon: Terminal },
+              ].map(({ label, icon: Icon }) => (
+                <button
+                  key={label}
+                  type="button"
+                  onClick={() => onNavigate('/downloads')}
+                  className="flex items-center justify-center gap-2 p-3.5 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0b0d13] hover:border-slate-300 dark:hover:border-white/20 text-slate-900 dark:text-white text-sm font-semibold transition-colors shadow-sm"
+                >
+                  <Icon className="w-4 h-4" />
+                  <span>{label}</span>
+                </button>
+              ))}
             </div>
+            <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+              Installers are not code-signed yet: Windows may ask you to choose &ldquo;Run anyway&rdquo; for {WINDOWS_FILE}.
+            </p>
           </div>
         </div>
       </section>
 
-      {/* FAQ Accordion */}
+      {/* FAQ */}
       <section className="relative mx-auto max-w-4xl px-6 lg:px-8 py-20 border-t border-slate-200 dark:border-white/10">
         <div className="text-center mb-12 space-y-3">
           <h2 className="text-3xl font-black text-slate-950 dark:text-white tracking-tight">
             Frequently Asked Questions
           </h2>
           <p className="text-slate-600 dark:text-slate-400 text-sm sm:text-base">
-            Common questions regarding CppBook setup and execution.
+            The questions people ask first.
           </p>
         </div>
 
@@ -309,10 +407,7 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
           {faqs.map((faq, idx) => {
             const isOpen = activeFaq === idx;
             return (
-              <div
-                key={idx}
-                className="doc-card rounded-2xl overflow-hidden"
-              >
+              <div key={idx} className="doc-card rounded-2xl overflow-hidden">
                 <button
                   type="button"
                   onClick={() => toggleFaq(idx)}

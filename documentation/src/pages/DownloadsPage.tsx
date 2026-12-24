@@ -10,7 +10,10 @@ import {
   ArrowRight,
 } from 'lucide-react';
 import {
+  CURRENT_VERSION,
   DOWNLOAD_ASSETS,
+  LATEST_RELEASE_URL,
+  RELEASE_DATE,
   detectUserPlatform,
 } from '../data/downloadsData';
 import { MacOSInstallInstructions } from '../components/ui/MacOSInstallInstructions';
@@ -30,44 +33,26 @@ export const DownloadsPage: React.FC<DownloadsPageProps> = ({ onNavigateRoute })
     setTimeout(() => setCopiedIndex(null), 2000);
   };
 
-  const getRecommendedFile = () => {
-    if (userPlatform === 'windows') {
-      return {
-        name: 'CppBook for Windows (64-bit)',
-        filename: 'CppBook.Setup.1.0.0.exe',
-        type: 'NSIS Installer (.exe)',
-        arch: 'x64 (64-bit Intel/AMD)',
-        size: '84.2 MB',
-        downloadUrl: 'https://github.com/Bhavesh12y/cppbook/releases/download/v1.0.0/CppBook.Setup.1.0.0.exe',
-        icon: <Monitor className="w-7 h-7 text-blue-500 dark:text-blue-400" />,
-        platform: 'windows',
-      };
-    }
-    if (userPlatform === 'macos') {
-      return {
-        name: 'CppBook for macOS (Apple Silicon)',
-        filename: 'CppBook-1.0.0-arm64.dmg',
-        type: 'Apple Disk Image (.dmg)',
-        arch: 'ARM64 (Apple M1/M2/M3/M4)',
-        size: '89.4 MB',
-        downloadUrl: 'https://github.com/Bhavesh12y/cppbook/releases/download/v1.0.0/CppBook-1.0.0-arm64.dmg',
-        icon: <Apple className="w-7 h-7 text-slate-700 dark:text-slate-200" />,
-        platform: 'macos',
-      };
-    }
-    return {
-      name: 'CppBook for Linux',
-      filename: 'CppBook-1.0.0.AppImage',
-      type: 'Universal AppImage',
-      arch: 'x64 (64-bit)',
-      size: '87.6 MB',
-      downloadUrl: 'https://github.com/Bhavesh12y/cppbook/releases/download/v1.0.0/CppBook-1.0.0.AppImage',
-      icon: <Terminal className="w-7 h-7 text-amber-500 dark:text-amber-400" />,
-      platform: 'linux',
-    };
+  const recommendedAsset =
+    DOWNLOAD_ASSETS.find((asset) => asset.platform === userPlatform) ?? DOWNLOAD_ASSETS[0];
+  const rec = {
+    name: `CodeBook for ${recommendedAsset.platformName}`,
+    filename: recommendedAsset.filename,
+    type: recommendedAsset.fileType,
+    arch: recommendedAsset.arch,
+    size: recommendedAsset.size,
+    downloadUrl: recommendedAsset.downloadUrl,
+    icon:
+      recommendedAsset.platform === 'macos' ? (
+        <Apple className="w-7 h-7 text-slate-700 dark:text-slate-200" />
+      ) : recommendedAsset.platform === 'linux' ? (
+        <Terminal className="w-7 h-7 text-amber-500 dark:text-amber-400" />
+      ) : (
+        <Monitor className="w-7 h-7 text-blue-500 dark:text-blue-400" />
+      ),
+    platform: recommendedAsset.platform,
   };
 
-  const rec = getRecommendedFile();
 
   return (
     <div className="min-h-screen relative">
@@ -75,10 +60,10 @@ export const DownloadsPage: React.FC<DownloadsPageProps> = ({ onNavigateRoute })
         {/* Header */}
         <div className="space-y-4 max-w-3xl">
           <h1 className="text-4xl sm:text-5xl font-black text-slate-950 dark:text-white tracking-tight leading-tight">
-            Download CppBook
+            Download CodeBook
           </h1>
           <p className="text-base sm:text-lg text-slate-700 dark:text-slate-300 leading-relaxed max-w-2xl font-medium">
-            Standalone native packages for Windows, macOS, and Linux. Built with embedded runtime dependencies and native C++ compiler execution.
+            Version {CURRENT_VERSION} &middot; {RELEASE_DATE}. Desktop installers for Windows, macOS and Linux, with the backend, the Learn lessons and the offline documentation pack bundled. Formerly CppBook.
           </p>
         </div>
 
@@ -100,7 +85,7 @@ export const DownloadsPage: React.FC<DownloadsPageProps> = ({ onNavigateRoute })
                   {rec.name}
                 </h2>
                 <p className="text-sm text-slate-700 dark:text-slate-300 max-w-xl leading-relaxed">
-                  Standalone desktop application with embedded local FastAPI engine, Monaco Editor, and automatic workspace manager.
+                  Notebooks for C, C++, Java and Python, Learn with Alpha, offline official docs, and automatic updates.
                 </p>
                 <div className="flex flex-wrap items-center gap-4 text-xs font-mono text-slate-600 dark:text-slate-400 pt-1">
                   <span>File: <strong className="text-slate-950 dark:text-slate-200">{rec.filename}</strong></span>
@@ -121,7 +106,7 @@ export const DownloadsPage: React.FC<DownloadsPageProps> = ({ onNavigateRoute })
                 <span>Download {rec.filename}</span>
               </a>
               <span className="text-xs text-slate-500 dark:text-slate-400 font-mono">
-                100% Free &amp; Open Source &middot; Zero Cloud Lock-in
+                Free &middot; No account &middot; Works offline
               </span>
             </div>
           </div>
@@ -187,8 +172,9 @@ export const DownloadsPage: React.FC<DownloadsPageProps> = ({ onNavigateRoute })
                       <span className="text-slate-500 dark:text-slate-400 font-medium">Package Format:</span>
                       <span className="text-slate-800 dark:text-slate-300">{asset.fileType}</span>
                     </div>
+                    {asset.checksum ? (
                     <div className="flex justify-between items-center pt-2 border-t border-slate-200 dark:border-white/5">
-                      <span className="text-slate-500 dark:text-slate-400 font-medium">SHA-256 Checksum:</span>
+                      <span className="text-slate-500 dark:text-slate-400 font-medium" title={asset.checksum}>SHA-256: {asset.checksum.slice(0, 12)}&hellip;</span>
                       <button
                         type="button"
                         onClick={() => handleCopyChecksum(asset.checksum || '', idx)}
@@ -207,6 +193,7 @@ export const DownloadsPage: React.FC<DownloadsPageProps> = ({ onNavigateRoute })
                         )}
                       </button>
                     </div>
+                    ) : null}
                   </div>
                 </div>
 
@@ -227,43 +214,82 @@ export const DownloadsPage: React.FC<DownloadsPageProps> = ({ onNavigateRoute })
           <div className="space-y-2">
             <h3 className="text-xl font-bold text-slate-950 dark:text-white flex items-center gap-2.5">
               <Cpu className="w-5 h-5 text-slate-700 dark:text-slate-300" />
-              C++ Compiler Toolchain Prerequisites
+              Toolchains for your languages
             </h3>
             <p className="text-sm text-slate-700 dark:text-slate-300 leading-relaxed max-w-3xl font-medium">
-              CppBook compiles and executes your code locally using standard C++ compiler toolchains. Ensure one is accessible on your system PATH:
+              CodeBook runs code with the compilers and interpreters on your computer. Install the ones for the languages you use; when one is missing, the notebook shows these steps and a Re-check button.
             </p>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-6 text-xs sm:text-sm pt-2">
-            <div className="p-5 rounded-2xl bg-slate-50 dark:bg-[#090b10] border border-slate-200 dark:border-white/5 space-y-2">
-              <div className="font-bold text-slate-950 dark:text-white text-base">Windows Toolchain</div>
-              <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
-                Install <strong>MinGW-w64 GCC</strong> via MSYS2 UCRT64 terminal:
-              </p>
-              <code className="block p-2 rounded bg-slate-900 text-slate-100 text-[11px] font-mono">
-                pacman -S --needed mingw-w64-ucrt-x86_64-gcc
-              </code>
-            </div>
+            {[
+              {
+                os: 'Windows',
+                rows: [
+                  ['C / C++', 'MSYS2, then in its UCRT64 terminal:', 'pacman -S --needed mingw-w64-ucrt-x86_64-gcc'],
+                  ['Java', 'A JDK 17 or newer:', 'winget install -e --id EclipseAdoptium.Temurin.21.JDK'],
+                  ['Python', 'Python 3:', 'winget install -e --id Python.Python.3.12'],
+                ],
+              },
+              {
+                os: 'macOS',
+                rows: [
+                  ['C / C++', 'Apple Clang:', 'xcode-select --install'],
+                  ['Java', 'A JDK (Homebrew):', 'brew install --cask temurin'],
+                  ['Python', 'Python 3 (Homebrew):', 'brew install python'],
+                ],
+              },
+              {
+                os: 'Linux (Ubuntu / Debian)',
+                rows: [
+                  ['C / C++', 'GCC:', 'sudo apt install build-essential'],
+                  ['Java', 'A JDK:', 'sudo apt install openjdk-21-jdk'],
+                  ['Python', 'Python 3:', 'sudo apt install python3 python3-pip'],
+                ],
+              },
+            ].map((group) => (
+              <div key={group.os} className="p-5 rounded-2xl bg-slate-50 dark:bg-[#090b10] border border-slate-200 dark:border-white/5 space-y-3">
+                <div className="font-bold text-slate-950 dark:text-white text-base">{group.os}</div>
+                {group.rows.map(([lang, label, cmd]) => (
+                  <div key={lang} className="space-y-1">
+                    <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
+                      <strong className="text-slate-900 dark:text-slate-200">{lang}</strong> &middot; {label}
+                    </p>
+                    <code className="block p-2 rounded bg-slate-900 text-slate-100 text-[11px] font-mono break-all">{cmd}</code>
+                  </div>
+                ))}
+              </div>
+            ))}
+          </div>
+          <p className="text-xs text-slate-600 dark:text-slate-400">
+            For charts and tables in Python, run <code>%pip install pandas matplotlib</code> once in a Python cell.
+          </p>
+        </div>
 
-            <div className="p-5 rounded-2xl bg-slate-50 dark:bg-[#090b10] border border-slate-200 dark:border-white/5 space-y-2">
-              <div className="font-bold text-slate-950 dark:text-white text-base">macOS Toolchain</div>
-              <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
-                Install <strong>Apple Clang</strong> with Xcode Command Line Tools:
-              </p>
-              <code className="block p-2 rounded bg-slate-900 text-slate-100 text-[11px] font-mono">
-                xcode-select --install
-              </code>
-            </div>
-
-            <div className="p-5 rounded-2xl bg-slate-50 dark:bg-[#090b10] border border-slate-200 dark:border-white/5 space-y-2">
-              <div className="font-bold text-slate-950 dark:text-white text-base">Linux Toolchain</div>
-              <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
-                Install <strong>GCC</strong> with your standard package manager:
-              </p>
-              <code className="block p-2 rounded bg-slate-900 text-slate-100 text-[11px] font-mono">
-                sudo apt install g++ build-essential
-              </code>
-            </div>
+        {/* Old name */}
+        <div className="rounded-2xl border border-slate-200 dark:border-white/10 p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="space-y-1">
+            <div className="font-bold text-slate-950 dark:text-white">Looking for CppBook?</div>
+            <p className="text-sm text-slate-700 dark:text-slate-300">
+              CppBook is now CodeBook. The last CppBook installers (1.0.0) are kept in the release history.
+            </p>
+          </div>
+          <div className="flex gap-3 shrink-0">
+            <button
+              type="button"
+              onClick={() => onNavigateRoute('/releases')}
+              className="px-4 py-2 rounded-xl border border-slate-300 dark:border-white/15 text-xs font-mono font-bold text-slate-900 dark:text-slate-200 hover:bg-slate-100/60 dark:hover:bg-white/5 transition-colors cursor-pointer"
+            >
+              Release history
+            </button>
+            <a
+              href={LATEST_RELEASE_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="px-4 py-2 rounded-xl border border-slate-300 dark:border-white/15 text-xs font-mono font-bold text-slate-900 dark:text-slate-200 hover:bg-slate-100/60 dark:hover:bg-white/5 transition-colors"
+            >
+              {CURRENT_VERSION} on GitHub
+            </a>
           </div>
         </div>
       </div>

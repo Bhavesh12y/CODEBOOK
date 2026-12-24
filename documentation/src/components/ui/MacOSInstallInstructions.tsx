@@ -27,7 +27,7 @@ export const MacOSInstallInstructions: React.FC<MacOSInstallInstructionsProps> =
               Installation Fix Instructions
             </h4>
             <p className="text-xs text-slate-600 dark:text-slate-400">
-              If macOS displays &ldquo;CppBook is damaged&rdquo; or blocks launch due to Gatekeeper quarantine:
+              If macOS displays &ldquo;CodeBook is damaged&rdquo; or blocks launch due to Gatekeeper quarantine:
             </p>
           </div>
         </div>
@@ -55,7 +55,7 @@ export const MacOSInstallInstructions: React.FC<MacOSInstallInstructionsProps> =
 
           <button
             type="button"
-            onClick={() => handleCopy('xattr -cr /Applications/CppBook.app', 'step1')}
+            onClick={() => handleCopy('xattr -cr /Applications/CodeBook.app', 'step1')}
             className="shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/5 hover:bg-slate-100 dark:hover:bg-white/10 text-slate-700 dark:text-slate-300 text-xs font-mono font-semibold transition-colors cursor-pointer ml-10 sm:ml-0"
           >
             {copiedKey === 'step1' ? (

@@ -164,7 +164,7 @@ export const SearchModal: React.FC<SearchModalProps> = ({
             <span><kbd className="px-1.5 py-0.5 rounded bg-white/5 border border-white/10 font-mono text-[10px]">↑</kbd> <kbd className="px-1.5 py-0.5 rounded bg-white/5 border border-white/10 font-mono text-[10px]">↓</kbd> to navigate</span>
             <span><kbd className="px-1.5 py-0.5 rounded bg-white/5 border border-white/10 font-mono text-[10px]">↵</kbd> to select</span>
           </div>
-          <span>CppBook Documentation Search</span>
+          <span>CodeBook Documentation Search</span>
         </div>
       </div>
     </div>

@@ -17,10 +17,10 @@ export const ReleasesPage: React.FC<ReleasesPageProps> = () => {
             <span>Version History &amp; Changelogs</span>
           </div>
           <h1 className="text-4xl sm:text-5xl font-black text-slate-950 dark:text-white tracking-tight leading-tight">
-            CppBook Releases
+            CodeBook Releases
           </h1>
           <p className="text-base sm:text-lg text-slate-700 dark:text-slate-300 leading-relaxed max-w-2xl font-medium">
-            Detailed changelogs, new capabilities, stability improvements, and official download binaries for every CppBook release.
+            Detailed changelogs, new capabilities, stability improvements, and official download binaries for every release. Releases up to 1.0.0 were published as CppBook.
           </p>
         </div>
 

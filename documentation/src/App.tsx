@@ -26,7 +26,7 @@ export function App() {
   // Theme state: defaults to 'dark'
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
     if (typeof window !== 'undefined') {
-      const saved = localStorage.getItem('cppbook_docs_theme');
+      const saved = localStorage.getItem('codebook_docs_theme') ?? localStorage.getItem('cppbook_docs_theme');
       if (saved === 'light' || saved === 'dark') return saved;
     }
     return 'dark';
@@ -41,7 +41,7 @@ export function App() {
       root.classList.remove('light');
       root.classList.add('dark');
     }
-    localStorage.setItem('cppbook_docs_theme', theme);
+    localStorage.setItem('codebook_docs_theme', theme);
   }, [theme]);
 
   const toggleTheme = () => {

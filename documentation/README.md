@@ -1,8 +1,8 @@
-# CppBook Documentation Website
+# CodeBook Documentation Website
 
-This directory contains the source code for the official CppBook documentation and download website.
+This directory contains the source code for the official CodeBook (formerly CppBook) documentation and download website.
 
-It is built with React 19, TypeScript, Tailwind CSS, Lucide icons, and Vite. It is completely standalone, client-side only, and decoupled from the main CppBook Electron desktop application, making it directly deployable to static web hosting platforms such as Vercel, Netlify, Cloudflare Pages, or GitHub Pages.
+It is built with React 19, TypeScript, Tailwind CSS, Lucide icons, and Vite. It is completely standalone, client-side only, and decoupled from the main CodeBook Electron desktop application, making it directly deployable to static web hosting platforms such as Vercel, Netlify, Cloudflare Pages, or GitHub Pages.
 
 ## Project Structure
 
@@ -47,7 +47,7 @@ This generates optimized static HTML, JavaScript, and CSS files in the `document
 
 ## Deploying to Vercel
 
-1. In the Vercel dashboard, click **Add New Project** and import the CppBook repository.
+1. In the Vercel dashboard, click **Add New Project** and import the repository (the live site deploys from `Bhavesh12y/cppbook`).
 2. Under **Root Directory**, set the path to `documentation`.
 3. Build Command: `npm run build`
 4. Output Directory: `dist`

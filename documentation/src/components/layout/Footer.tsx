@@ -14,14 +14,14 @@ export const Footer: React.FC<FooterProps> = ({ onNavigate }) => {
           <div className="lg:col-span-2 space-y-3">
             <div className="flex items-center gap-2.5">
               <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-slate-950 dark:bg-white font-mono font-bold text-white dark:text-slate-950 text-xs shadow-sm">
-                C++
+                {'{ }'}
               </div>
               <span className="text-base font-black text-slate-950 dark:text-white">
-                CPPbook
+                CODEbook
               </span>
             </div>
             <p className="text-slate-600 dark:text-slate-400 text-xs leading-relaxed max-w-sm">
-              An interactive Jupyter-like notebook IDE designed for C++. Open-source, local-first, and zero cloud lock-in.
+              A local, Jupyter-like notebook for C, C++, Java and Python, with lessons and offline docs. Formerly CppBook.
             </p>
             <div className="pt-1 flex items-center gap-3">
               <span className="text-[11px] font-mono text-slate-500">
@@ -63,6 +63,11 @@ export const Footer: React.FC<FooterProps> = ({ onNavigate }) => {
               <li>
                 <button type="button" onClick={() => onNavigate('/docs/features')} className="hover:text-slate-950 dark:hover:text-white transition-colors">
                   Features
+                </button>
+              </li>
+              <li>
+                <button type="button" onClick={() => onNavigate('/docs/learn')} className="hover:text-slate-950 dark:hover:text-white transition-colors">
+                  Learn with Alpha
                 </button>
               </li>
             </ul>
@@ -130,7 +135,7 @@ export const Footer: React.FC<FooterProps> = ({ onNavigate }) => {
         {/* Bottom Bar */}
         <div className="pt-8 border-t border-slate-200 dark:border-[#232732] flex flex-col sm:flex-row items-center justify-between gap-4 text-slate-500 text-[11px]">
           <div>
-            &copy; {new Date().getFullYear()} CppBook Contributors. MIT License.
+            &copy; {new Date().getFullYear()} CodeBook Contributors. MIT License.
           </div>
           <div className="flex items-center gap-4">
             <a href={GITHUB_REPO_URL} target="_blank" rel="noopener noreferrer" className="hover:text-slate-900 dark:hover:text-slate-200 transition-colors font-medium">

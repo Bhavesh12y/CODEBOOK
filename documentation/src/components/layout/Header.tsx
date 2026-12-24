@@ -23,6 +23,7 @@ export const Header: React.FC<HeaderProps> = ({
     { label: 'Documentation', route: '/docs' },
     { label: 'User Guide', route: '/docs/user-guide' },
     { label: 'Features', route: '/docs/features' },
+    { label: 'Learn', route: '/docs/learn' },
     { label: 'Architecture', route: '/docs/architecture' },
     { label: 'Downloads', route: '/downloads' },
     { label: 'Releases', route: '/releases' },
@@ -45,10 +46,10 @@ export const Header: React.FC<HeaderProps> = ({
             className="flex items-center gap-3 text-left group cursor-pointer"
           >
             <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-950 font-mono font-bold text-xs shadow-md">
-              C++
+              {'{ }'}
             </div>
             <span className="text-xl font-black tracking-tight text-slate-950 dark:text-white drop-shadow-sm">
-              CPP<span className="text-slate-500 dark:text-slate-400">book</span>
+              CODE<span className="text-slate-500 dark:text-slate-400">book</span>
             </span>
           </button>
 
@@ -190,7 +191,7 @@ export const Header: React.FC<HeaderProps> = ({
               className="w-full flex items-center justify-center gap-2 py-2.5 rounded-lg bg-slate-950 dark:bg-white text-white dark:text-slate-950 font-bold text-sm shadow-sm"
             >
               <Download className="w-4 h-4" />
-              <span>Download CppBook</span>
+              <span>Download CodeBook</span>
             </button>
           </div>
         </div>

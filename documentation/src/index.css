@@ -113,6 +113,13 @@ html.light .doc-card:hover {
   font-family: 'JetBrains Mono', 'Fira Code', Consolas, Monaco, monospace;
 }
 
+/* Show code exactly as typed: JetBrains Mono would draw <= as one arrow glyph,
+   which beginners then try to type. */
+code, pre, kbd, samp, .font-mono, .code-font {
+  font-variant-ligatures: none;
+  font-feature-settings: "liga" 0, "calt" 0;
+}
+
 html {
   scroll-behavior: smooth;
 }

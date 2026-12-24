@@ -8,26 +8,26 @@ export const ArchitectureDiagram: React.FC = () => {
     {
       step: 'Layer 1',
       title: 'Electron Desktop Layer',
-      tech: 'Electron 34 + Node.js Main Process + Preload Bridge',
-      desc: 'Controls desktop window lifecycle, launches local Python backend on dynamic port, establishes secure IPC contextBridge, and monitors process health.',
+      tech: 'Electron main process + sandboxed preload',
+      desc: 'Opens the window, starts the bundled backend on a free port with a per-launch token, restarts it if it crashes, stores AI keys with the OS keychain and installs updates.',
     },
     {
       step: 'Layer 2',
       title: 'React Frontend UI',
       tech: 'React 19, TypeScript, Monaco Editor, Tailwind CSS',
-      desc: 'Renders the notebook editor, handles cell operations, integrates Monaco C++ IntelliSense, manages autosave, and displays execution output.',
+      desc: 'The notebook editor, the Learn segment with Alpha, rich output (tables, charts), error hint cards, AI suggestions with diff, settings and autosave.',
     },
     {
       step: 'Layer 3',
       title: 'FastAPI Backend Server',
-      tech: 'FastAPI, Python 3.11+, Pydantic v2, Uvicorn',
-      desc: 'Provides REST & WebSocket routes, manages .cppnb JSON files, coordinates kernel state, parses C++ code chunks, and maps diagnostic compiler errors.',
+      tech: 'FastAPI, Pydantic v2, Uvicorn (bundled with PyInstaller)',
+      desc: 'REST and WebSocket routes on 127.0.0.1, .cbnb notebooks, a kernel per language, the offline docs pack, the error explainer and AI requests.',
     },
     {
       step: 'Layer 4',
-      title: 'Native C++ Compiler Engine',
-      tech: 'MinGW-w64 / GCC / Apple Clang / MSVC',
-      desc: 'Compiles synthesized C++ translation units (-std=c++17/20), runs native executable binaries with a 30s watchdog timer, and captures stdout/stderr streams.',
+      title: 'Your Toolchains',
+      tech: 'GCC / Clang, JDK (JShell), Python 3',
+      desc: 'Python and Java run in persistent sessions per notebook; C and C++ programs are compiled and replayed. Timeouts, interrupt and output limits apply to all.',
     },
   ];
 
@@ -85,31 +85,31 @@ export const ExecutionFlowDiagram: React.FC = () => {
   const steps = [
     {
       num: '01',
-      title: 'Cell Aggregation',
-      sub: 'Frontend Dispatch',
-      desc: 'Frontend collects all code cells up to active cell and sends payload to /api/execute.',
-      code: 'payload = { cells: [1..N] }',
+      title: 'Send the cell',
+      sub: 'Frontend',
+      desc: 'The cell, its language and (for C/C++) the earlier successful cells go to /api/execute.',
+      code: 'POST /api/execute { language, cells }',
     },
     {
       num: '02',
-      title: 'AST Classification',
-      sub: 'Backend Parser',
-      desc: 'Separates #include lines, using directives, global structs/classes, and user main().',
-      code: 'parse_ast_chunks(code)',
+      title: 'Python & Java',
+      sub: 'Live session',
+      desc: 'The notebook\'s Python worker or JShell session runs only this cell; state stays in memory.',
+      code: 'worker.run(cell) -> stdout, display',
     },
     {
       num: '03',
-      title: 'Native Compilation',
-      sub: 'System Compiler',
-      desc: 'Synthesizes temporary translation unit (main.cpp) and compiles with g++ (-std=c++17).',
-      code: 'g++ -O2 -std=c++17 main.cpp',
+      title: 'C & C++',
+      sub: 'Compile-and-replay',
+      desc: 'Cells are split into includes, types, functions and statements, joined into one program and compiled (cached).',
+      code: 'g++ -std=c++17 -O0 notebook.cpp',
     },
     {
       num: '04',
-      title: 'Subprocess Execution',
-      sub: 'Output Isolation',
-      desc: 'Executes binary silently for prior cells, capturing active cell stdout, stderr, and timing.',
-      code: 'exec(binary) -> stdout, exit 0',
+      title: 'Show the result',
+      sub: 'Output',
+      desc: 'Output of the target cell only, rich displays, diagnostics mapped to cell and line, and a hint card on errors.',
+      code: 'stdout | table | chart | hint',
     },
   ];
 
@@ -123,11 +123,11 @@ export const ExecutionFlowDiagram: React.FC = () => {
           <div className="w-2.5 h-2.5 rounded-full bg-emerald-500/80" />
           <span className="ml-2 text-xs font-mono text-slate-700 dark:text-slate-300 font-semibold flex items-center gap-1.5">
             <Terminal className="w-3.5 h-3.5 text-slate-600 dark:text-slate-400" />
-            Compile-and-Replay Execution Pipeline
+            Execution Pipeline
           </span>
         </div>
         <span className="text-[11px] font-mono text-slate-700 dark:text-slate-300 bg-slate-200 dark:bg-white/10 px-2 py-0.5 rounded border border-slate-300 dark:border-white/20 font-semibold">
-          30s watchdog
+          4 languages
         </span>
       </div>
 
