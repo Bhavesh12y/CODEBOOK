@@ -4,6 +4,7 @@ import { __testing, outputsFromResult } from '../src/hooks/useNotebookController
 import { answerDialog, askConfirm, askText, subscribeDialogs, type DialogRequest } from '../src/utils/dialogs';
 import { IMPORT_ACCEPT, installSteps } from '../src/utils/language';
 import { inLineComment, monacoKeybinding } from '../src/utils/monaco';
+import { diagnosticLocation, frameDocument } from '../src/components/OutputPanel';
 import type { ExecutionResult } from '../src/types/notebook';
 
 const { reducer, initialState } = __testing;
@@ -167,5 +168,30 @@ describe('import and toolchain help', () => {
         expect(steps.every((step) => step.command || step.url)).toBe(true);
       }
     }
+  });
+});
+
+describe('HTML output frames', () => {
+  it('declare the app color scheme so dark themes get no white box', () => {
+    const dark = frameDocument('<table><tr><td>1</td></tr></table>', 'dark');
+    expect(dark).toContain('<meta name="color-scheme" content="dark">');
+    expect(dark).toContain(':root{color-scheme:dark;}');
+    expect(dark).toContain('background:transparent');
+    expect(dark).toContain('<td>1</td>');
+    const light = frameDocument('<p>x</p>', 'light');
+    expect(light).toContain('content="light"');
+    expect(light).toContain('color:#0f172a');
+  });
+});
+
+describe('diagnostic labels', () => {
+  const numbers = new Map([['cell-3f9a', 2]]);
+  const lookup = (id: string) => numbers.get(id);
+  it('name the cell by its position, never by its id', () => {
+    expect(diagnosticLocation({ cellId: 'cell-3f9a', line: 3 }, lookup)).toBe('Cell 2, line 3');
+    expect(diagnosticLocation({ cellId: 'cell-gone', line: 7 }, lookup)).toBe('line 7');
+    expect(diagnosticLocation({ cellId: null, line: 4 }, lookup)).toBe('Program, line 4');
+    expect(diagnosticLocation({ cellId: 'cell-3f9a', line: null }, lookup)).toBe('Cell 2');
+    expect(diagnosticLocation({ cellId: null, line: null })).toBe('Program');
   });
 });

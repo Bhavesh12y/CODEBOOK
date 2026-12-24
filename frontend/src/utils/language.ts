@@ -109,6 +109,14 @@ export const TOOLCHAIN_KIND: Record<NotebookLanguage, string> = {
   python: 'Interpreter',
 };
 
+/** "Python 3.12.5", "GCC g++ (Rev1) 14.2.0": the version alone when it already
+ * names the tool, so the toolbar never says "Python Python 3.12.5". */
+export function describeToolchain(name: string, version?: string | null): string {
+  const v = (version ?? '').trim();
+  if (!v) return name;
+  return v.toLowerCase().includes(name.toLowerCase()) ? v : `${name} ${v}`;
+}
+
 /** Languages whose cells are compiled before they run. */
 export function isCompiledLanguage(language?: string | null): boolean {
   return normalizeLanguage(language) !== 'python';

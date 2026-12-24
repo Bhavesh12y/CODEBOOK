@@ -31,6 +31,8 @@ export interface CellShortcuts {
 interface NotebookCellProps {
   cell: NotebookCellType;
   index: number;
+  /** Position (1-based) of any cell in the notebook, for diagnostics. */
+  cellNumber?: (cellId: string) => number | undefined;
   selected: boolean;
   minimap: boolean;
   theme: string;
@@ -278,6 +280,7 @@ export function NotebookCell(props: NotebookCellProps) {
         onTerminalInputSubmit={props.onTerminalInputSubmit}
         onTerminalInterrupt={props.onTerminalInterrupt}
         onDiagnosticClick={props.onDiagnosticClick}
+        cellNumber={props.cellNumber}
       />
 
       {props.assist}

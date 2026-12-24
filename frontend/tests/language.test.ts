@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { normalizeLanguage, promptFromSource, sourceReadsStdin, stripCommentsAndStrings } from '../src/utils/language';
+import { describeToolchain, normalizeLanguage, promptFromSource, sourceReadsStdin, stripCommentsAndStrings } from '../src/utils/language';
 
 describe('sourceReadsStdin', () => {
   it('detects real stdin reads per language', () => {
@@ -35,5 +35,15 @@ describe('helpers', () => {
     expect(code).toContain('int a = 1;');
     expect(code).not.toContain('note');
     expect(code).not.toContain('block');
+  });
+});
+
+describe('describeToolchain', () => {
+  it('does not repeat the tool name when the version already has it', () => {
+    expect(describeToolchain('Python', 'Python 3.12.5')).toBe('Python 3.12.5');
+    expect(describeToolchain('JDK', 'javac 23')).toBe('JDK javac 23');
+    expect(describeToolchain('GCC', 'g++ (MinGW.org GCC-6.3.0-1) 6.3.0')).toBe('g++ (MinGW.org GCC-6.3.0-1) 6.3.0');
+    expect(describeToolchain('Clang', '')).toBe('Clang');
+    expect(describeToolchain('Clang', null)).toBe('Clang');
   });
 });

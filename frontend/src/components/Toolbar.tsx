@@ -29,6 +29,7 @@ import {
   LANGUAGE_LABELS,
   SOURCE_EXTENSIONS,
   TOOLCHAIN_KIND,
+  describeToolchain,
   normalizeLanguage,
 } from '../utils/language';
 import { IconButton } from './IconButton';
@@ -88,7 +89,7 @@ export function Toolbar(props: ToolbarProps) {
   const language = normalizeLanguage(props.notebookLanguage);
   const toolKind = TOOLCHAIN_KIND[language];
   const toolchainLabel = props.kernel.toolchain?.available
-    ? `${props.kernel.toolchain.name ?? toolKind} ${props.kernel.toolchain.version ?? ''}`.trim()
+    ? describeToolchain(props.kernel.toolchain.name ?? toolKind, props.kernel.toolchain.version)
     : props.kernel.toolchain?.error ?? `${LANGUAGE_LABELS[language]} ${toolKind.toLowerCase()} unavailable`;
 
   useEffect(() => {

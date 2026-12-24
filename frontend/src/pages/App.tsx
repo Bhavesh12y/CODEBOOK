@@ -141,6 +141,11 @@ export function App() {
   const { state, stateRef, selectedCell, dispatch, actions } = useNotebookController();
   const notebookLanguage = normalizeLanguage(state.notebook.metadata.language);
   const selectedIndex = Math.max(0, state.notebook.cells.findIndex((cell) => cell.id === selectedCell?.id));
+  const cellNumbers = useMemo(
+    () => new Map(state.notebook.cells.map((cell, index) => [cell.id, index + 1] as const)),
+    [state.notebook.cells],
+  );
+  const cellNumber = (cellId: string) => cellNumbers.get(cellId);
   const localFileInputRef = useRef<HTMLInputElement | null>(null);
   const actionsRef = useRef(actions);
   const selectedCellIdRef = useRef(state.selectedCellId);
@@ -1234,6 +1239,7 @@ export function App() {
                   <NotebookCell
                     cell={cell}
                     index={index}
+                    cellNumber={cellNumber}
                     selected={cell.id === selectedCell?.id}
                     minimap={state.minimap}
                     theme={monacoTheme(state.theme)}

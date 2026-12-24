@@ -17,17 +17,42 @@ interface OutputPanelProps {
   onTerminalInputSubmit?: () => void;
   onTerminalInterrupt?: () => void;
   onDiagnosticClick: (diagnostic: ExecutionDiagnostic) => void;
+  /** Position (1-based) of a notebook cell, to label diagnostics "Cell 2". */
+  cellNumber?: (cellId: string) => number | undefined;
+}
+
+/** "Cell 2, line 3" for a diagnostic: never the cell's internal id. */
+export function diagnosticLocation(
+  diagnostic: Pick<ExecutionDiagnostic, 'cellId' | 'line'>,
+  cellNumber?: (cellId: string) => number | undefined,
+): string {
+  const line = diagnostic.line != null ? `line ${diagnostic.line}` : '';
+  const number = diagnostic.cellId ? cellNumber?.(diagnostic.cellId) : undefined;
+  const cell = number != null ? `Cell ${number}` : diagnostic.cellId ? '' : 'Program';
+  return [cell, line].filter(Boolean).join(', ') || 'Program';
 }
 
 const IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/svg+xml']);
 
+/** The app theme's color scheme ('dark' or 'light'). */
+function themeColorScheme(): 'dark' | 'light' {
+  if (typeof document === 'undefined') return 'dark';
+  const scheme = getComputedStyle(document.documentElement).colorScheme || '';
+  return scheme.includes('light') && !scheme.includes('dark') ? 'light' : 'dark';
+}
+
 /** Styles injected into HTML output frames so tables (pandas etc.) match the theme. */
-function frameStyles(): string {
-  const root = getComputedStyle(document.documentElement);
-  const text = root.getPropertyValue('--text-primary').trim() || '#e5e7eb';
-  const muted = root.getPropertyValue('--text-secondary').trim() || '#9ca3af';
-  const border = root.getPropertyValue('--border-subtle').trim() || 'rgba(148,163,184,0.25)';
+function frameStyles(scheme: 'dark' | 'light'): string {
+  const root = typeof document === 'undefined' ? null : getComputedStyle(document.documentElement);
+  const value = (name: string, fallback: string) => root?.getPropertyValue(name).trim() || fallback;
+  const text = value('--text-primary', scheme === 'light' ? '#0f172a' : '#e5e7eb');
+  const muted = value('--text-secondary', scheme === 'light' ? '#475569' : '#9ca3af');
+  const border = value('--border-subtle', 'rgba(148,163,184,0.25)');
+  // The frame must declare the same color scheme as the app: when the two
+  // differ, Chromium paints the frame's canvas opaque (white for light), which
+  // hid light table text on a white box in dark themes.
   return `
+    :root{color-scheme:${scheme};}
     html,body{margin:0;padding:0;background:transparent;color:${text};
       font:13px/1.45 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;}
     table{border-collapse:collapse;font-variant-numeric:tabular-nums;margin:2px 0;}
@@ -38,6 +63,11 @@ function frameStyles(): string {
     .dataframe caption,small,p{color:${muted};}
     img{max-width:100%;}
   `;
+}
+
+/** The document shown in an HTML output frame. */
+export function frameDocument(html: string, scheme: 'dark' | 'light' = themeColorScheme()): string {
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="color-scheme" content="${scheme}"><style>${frameStyles(scheme)}</style></head><body>${html}</body></html>`;
 }
 
 /** HTML from a cell, shown in a sandboxed frame: scripts never run and the
@@ -63,7 +93,7 @@ function HtmlFrame({ html }: { html: string }) {
       // allow-same-origin only so the frame can be measured; without
       // allow-scripts nothing inside it executes.
       sandbox="allow-same-origin"
-      srcDoc={`<!DOCTYPE html><html><head><meta charset="utf-8"><style>${frameStyles()}</style></head><body>${html}</body></html>`}
+      srcDoc={frameDocument(html)}
       onLoad={measure}
       className="block w-full border-0 bg-transparent"
       style={{ height }}
@@ -173,6 +203,7 @@ export function OutputPanel({
   onTerminalInputSubmit,
   onTerminalInterrupt,
   onDiagnosticClick,
+  cellNumber,
 }: OutputPanelProps) {
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -379,7 +410,7 @@ export function OutputPanel({
                     className="block w-full truncate rounded bg-amber-500/10 hover:bg-amber-500/20 px-2.5 py-1 text-left text-xs text-amber-300 transition"
                     onClick={() => onDiagnosticClick(diagnostic)}
                   >
-                    {diagnostic.cellId ?? 'main'}:{diagnostic.line ?? '?'} {diagnostic.message}
+                    <span className="font-semibold">{diagnosticLocation(diagnostic, cellNumber)}</span> {diagnostic.message}
                   </button>
                 ))}
               </div>
