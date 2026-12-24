@@ -1,10 +1,60 @@
-import { Bot, Copy, Loader2, Send, X } from 'lucide-react';
+import { Check, Copy, KeyRound, Loader2, Plus, Replace, Send, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import ReactMarkdown from 'react-markdown';
+
+import type { AIErrorKind } from '../types/notebook';
+import { readStored, writeStored } from '../utils/storage';
 
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
   content: string;
+  /** Set on failed replies, so the panel can offer the right next step. */
+  errorKind?: AIErrorKind | null;
+}
+
+function CodeBox({
+  code,
+  applyLabel,
+  onApply,
+  onInsert,
+}: {
+  code: string;
+  applyLabel?: string;
+  onApply?: (code: string) => void;
+  onInsert?: (code: string) => void;
+}) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <div className="ai-code-box">
+      <div className="flex flex-wrap justify-end gap-1">
+        {onApply ? (
+          <button type="button" onClick={() => onApply(code)} title="Replace the selected cell with this code">
+            <Replace className="h-3.5 w-3.5" />
+            {applyLabel ?? 'Replace cell'}
+          </button>
+        ) : null}
+        {onInsert ? (
+          <button type="button" onClick={() => onInsert(code)} title="Insert as a new cell below the selected cell">
+            <Plus className="h-3.5 w-3.5" />
+            New cell
+          </button>
+        ) : null}
+        <button
+          type="button"
+          onClick={() => {
+            void navigator.clipboard.writeText(code);
+            setCopied(true);
+            window.setTimeout(() => setCopied(false), 1500);
+          }}
+        >
+          {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+          {copied ? 'Copied' : 'Copy'}
+        </button>
+      </div>
+      <pre>{code}</pre>
+    </div>
+  );
 }
 
 interface AIChatPanelProps {
@@ -17,6 +67,13 @@ interface AIChatPanelProps {
   onWidthChange?: (width: number) => void;
   onClose: () => void;
   onSend: (message: string) => void;
+  /** Replace the selected cell's code; ``applyLabel`` names it ("Replace cell 3"). */
+  onApplyCode?: (code: string) => void;
+  applyLabel?: string;
+  onInsertCode?: (code: string) => void;
+  onOpenSetup?: () => void;
+  /** Shown when there are no messages yet. */
+  suggestions?: string[];
 }
 
 export function AIChatPanel({
@@ -29,6 +86,11 @@ export function AIChatPanel({
   onWidthChange,
   onClose,
   onSend,
+  onApplyCode,
+  applyLabel,
+  onInsertCode,
+  onOpenSetup,
+  suggestions = [],
 }: AIChatPanelProps) {
   const [internalDraft, setInternalDraft] = useState('');
   const draft = externalDraft !== undefined ? externalDraft : internalDraft;
@@ -38,7 +100,7 @@ export function AIChatPanel({
 
   const [internalWidth, setInternalWidth] = useState<number>(() => {
     try {
-      const saved = Number(localStorage.getItem('cppbook.ai_panel_width'));
+      const saved = Number(readStored('ai_panel_width'));
       if (saved && saved >= 280 && saved <= 1200) return saved;
     } catch {
       // ignore
@@ -75,7 +137,7 @@ export function AIChatPanel({
       window.removeEventListener('mousemove', onMouseMove);
       window.removeEventListener('mouseup', onMouseUp);
       try {
-        localStorage.setItem('cppbook.ai_panel_width', String(panelWidth));
+        writeStored('ai_panel_width', String(panelWidth));
       } catch {
         // ignore
       }
@@ -108,23 +170,29 @@ export function AIChatPanel({
 
   if (!open) return null;
 
-  const renderMessage = (content: string) => {
-    const parts = content.split(/```([\s\S]*?)```/g);
+  const renderMessage = (message: ChatMessage) => {
+    if (message.role === 'user') {
+      return <pre className="whitespace-pre-wrap font-sans">{message.content}</pre>;
+    }
+    const parts = message.content.split(/```([\s\S]*?)```/g);
     return parts.map((part, index) => {
       if (index % 2 === 0) {
-        return <pre key={index} className="whitespace-pre-wrap font-sans">{part}</pre>;
+        return part.trim() ? (
+          <div key={index} className="markdown-preview text-sm">
+            <ReactMarkdown>{part}</ReactMarkdown>
+          </div>
+        ) : null;
       }
-      const code = part.replace(/^[A-Za-z0-9_+-]+\n/, '');
-      return (
-        <div key={index} className="ai-code-box">
-          <button type="button" onClick={() => void navigator.clipboard.writeText(code)}>
-            <Copy className="h-3.5 w-3.5" />
-            Copy
-          </button>
-          <pre>{code}</pre>
-        </div>
-      );
+      const code = part.replace(/^[A-Za-z0-9_+#-]*\n/, '').replace(/\n$/, '');
+      return <CodeBox key={index} code={code} applyLabel={applyLabel} onApply={onApplyCode} onInsert={onInsertCode} />;
     });
+  };
+
+  const send = (text: string) => {
+    const value = text.trim();
+    if (!value || busy) return;
+    onSend(value);
+    setDraft('');
   };
 
   return (
@@ -155,8 +223,20 @@ export function AIChatPanel({
 
       <div className="min-h-0 flex-1 space-y-3 overflow-auto px-4 py-4">
         {messages.length === 0 ? (
-          <div className="rounded-lg border border-dashed border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] px-4 py-6 text-center text-sm text-[var(--text-secondary)]">
-            Try: &quot;Fix the error in cell 2&quot; or &quot;Explain this notebook&quot;
+          <div className="space-y-2 rounded-lg border border-dashed border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] px-4 py-4 text-sm text-[var(--text-secondary)]">
+            <p className="text-center">The assistant sees your cells, their errors and the language you use.</p>
+            <div className="flex flex-col gap-1.5">
+              {suggestions.map((suggestion) => (
+                <button
+                  key={suggestion}
+                  type="button"
+                  onClick={() => send(suggestion)}
+                  className="rounded-md border border-[var(--border-subtle)] px-3 py-1.5 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)]"
+                >
+                  {suggestion}
+                </button>
+              ))}
+            </div>
           </div>
         ) : null}
         {messages.map((message) => (
@@ -171,7 +251,19 @@ export function AIChatPanel({
             <div className="mb-1 text-[10px] uppercase tracking-wide text-[var(--text-secondary)] font-semibold">
               {message.role === 'user' ? 'You' : 'Assistant'}
             </div>
-            {renderMessage(message.content)}
+            {renderMessage(message)}
+            {message.errorKind === 'setup' || message.errorKind === 'auth' ? (
+              onOpenSetup ? (
+                <button
+                  type="button"
+                  onClick={onOpenSetup}
+                  className="mt-2 inline-flex items-center gap-1.5 rounded-md bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500"
+                >
+                  <KeyRound className="h-3.5 w-3.5" />
+                  Open AI setup
+                </button>
+              ) : null
+            ) : null}
           </div>
         ))}
         {busy ? (
@@ -187,10 +279,7 @@ export function AIChatPanel({
         className="border-t border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] p-3"
         onSubmit={(event) => {
           event.preventDefault();
-          const text = draft.trim();
-          if (!text || busy) return;
-          onSend(text);
-          setDraft('');
+          send(draft);
         }}
       >
         <div className="flex items-end gap-2">
@@ -204,10 +293,7 @@ export function AIChatPanel({
             onKeyDown={(event) => {
               if (event.key === 'Enter' && !event.shiftKey) {
                 event.preventDefault();
-                const text = draft.trim();
-                if (!text || busy) return;
-                onSend(text);
-                setDraft('');
+                send(draft);
               }
             }}
             disabled={busy}

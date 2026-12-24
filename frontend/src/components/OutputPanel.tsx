@@ -1,8 +1,8 @@
-import { useEffect, useRef } from 'react';
-import { AlertTriangle, CheckCircle2, Keyboard, Loader2, Play, Square, Terminal, XCircle } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { AlertTriangle, CheckCircle2, Info, Keyboard, Loader2, Play, Square, Terminal, XCircle } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 
-import type { CellOutput, ExecutionDiagnostic, InteractiveTerminalState, TerminalLine } from '../types/notebook';
+import type { CellOutput, DisplayOutput, ExecutionDiagnostic, InteractiveTerminalState, TerminalLine } from '../types/notebook';
 
 interface OutputPanelProps {
   outputs: CellOutput[];
@@ -17,6 +17,102 @@ interface OutputPanelProps {
   onTerminalInputSubmit?: () => void;
   onTerminalInterrupt?: () => void;
   onDiagnosticClick: (diagnostic: ExecutionDiagnostic) => void;
+}
+
+const IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/svg+xml']);
+
+/** Styles injected into HTML output frames so tables (pandas etc.) match the theme. */
+function frameStyles(): string {
+  const root = getComputedStyle(document.documentElement);
+  const text = root.getPropertyValue('--text-primary').trim() || '#e5e7eb';
+  const muted = root.getPropertyValue('--text-secondary').trim() || '#9ca3af';
+  const border = root.getPropertyValue('--border-subtle').trim() || 'rgba(148,163,184,0.25)';
+  return `
+    html,body{margin:0;padding:0;background:transparent;color:${text};
+      font:13px/1.45 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;}
+    table{border-collapse:collapse;font-variant-numeric:tabular-nums;margin:2px 0;}
+    th,td{border-bottom:1px solid ${border};padding:4px 10px;text-align:right;white-space:nowrap;}
+    th{font-weight:600;} thead th{border-bottom-width:2px;}
+    tbody tr:hover{background:rgba(127,127,127,0.08);}
+    a{color:#60a5fa;} code,pre{font-family:ui-monospace,Consolas,monospace;}
+    .dataframe caption,small,p{color:${muted};}
+    img{max-width:100%;}
+  `;
+}
+
+/** HTML from a cell, shown in a sandboxed frame: scripts never run and the
+ * markup cannot touch the app.  The frame grows to fit its content. */
+function HtmlFrame({ html }: { html: string }) {
+  const frameRef = useRef<HTMLIFrameElement>(null);
+  const [height, setHeight] = useState(40);
+
+  const measure = () => {
+    const body = frameRef.current?.contentDocument?.body;
+    if (body) setHeight(Math.min(Math.max(body.scrollHeight + 4, 24), 720));
+  };
+
+  useEffect(() => {
+    const handle = window.setTimeout(measure, 60);
+    return () => window.clearTimeout(handle);
+  }, [html]);
+
+  return (
+    <iframe
+      ref={frameRef}
+      title="HTML output"
+      // allow-same-origin only so the frame can be measured; without
+      // allow-scripts nothing inside it executes.
+      sandbox="allow-same-origin"
+      srcDoc={`<!DOCTYPE html><html><head><meta charset="utf-8"><style>${frameStyles()}</style></head><body>${html}</body></html>`}
+      onLoad={measure}
+      className="block w-full border-0 bg-transparent"
+      style={{ height }}
+    />
+  );
+}
+
+export function RichDisplay({ display }: { display: DisplayOutput }) {
+  const { mime, data, text } = display;
+  if (IMAGE_MIMES.has(mime)) {
+    return (
+      <div className="px-3 py-2">
+        <img
+          src={`data:${mime};base64,${data}`}
+          alt={text || 'Cell output'}
+          className="max-h-[720px] max-w-full rounded-md bg-white/95 object-contain"
+          draggable={false}
+        />
+      </div>
+    );
+  }
+  if (mime === 'text/html') {
+    return (
+      <div className="max-h-[720px] overflow-auto px-3 py-1.5">
+        <HtmlFrame html={data} />
+      </div>
+    );
+  }
+  if (mime === 'text/markdown') {
+    return (
+      <div className="markdown-preview max-h-[720px] overflow-auto px-4 py-2 text-sm">
+        <ReactMarkdown>{data}</ReactMarkdown>
+      </div>
+    );
+  }
+  return (
+    <pre className="max-h-72 overflow-auto whitespace-pre-wrap px-3 pb-2 font-mono text-[13px] leading-5 text-[var(--text-primary)]">
+      {text || data}
+    </pre>
+  );
+}
+
+function NoticeLine({ text }: { text: string }) {
+  return (
+    <div className="flex items-start gap-2 px-3 py-1.5 text-xs text-[var(--text-secondary)]">
+      <Info className="mt-0.5 h-3.5 w-3.5 flex-shrink-0 text-sky-500 dark:text-sky-400" />
+      <span className="whitespace-pre-wrap">{text}</span>
+    </div>
+  );
 }
 
 function TerminalOutput({ lines }: { lines: TerminalLine[] }) {
@@ -180,8 +276,12 @@ export function OutputPanel({
             )}
           </div>
 
+          {terminal.notices?.map((notice, index) => <NoticeLine key={`notice-${index}`} text={notice} />)}
+
           {/* Output area - interleaved stdout + stderr + stdin echo */}
           <TerminalOutput lines={terminal.lines} />
+
+          {terminal.displays?.map((display, index) => <RichDisplay key={`display-${index}`} display={display} />)}
 
           {/* Input bar - visible while running or compiling */}
           {(isRunning || isCompiling) && (
@@ -237,6 +337,16 @@ export function OutputPanel({
             : output.type === 'markdown'
             ? 'text-indigo-500 dark:text-signal-blue'
             : 'text-red-500 dark:text-signal-red';
+        if (output.type === 'notice') {
+          return <NoticeLine key={`notice-${index}`} text={output.text} />;
+        }
+        if (output.type === 'display') {
+          return (
+            <section key={`display-${index}`} className="last:border-b-0">
+              <RichDisplay display={{ mime: output.mime ?? 'text/plain', data: output.data ?? '', text: output.text }} />
+            </section>
+          );
+        }
         if (output.type === 'markdown') {
           return (
             <section key={`${output.type}-${index}`} className="last:border-b-0">

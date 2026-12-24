@@ -4,6 +4,7 @@ import {
   Edit3,
   FilePlus2,
   FolderOpen,
+  GraduationCap,
   HardDriveDownload,
   NotebookTabs,
   Play,
@@ -12,6 +13,7 @@ import {
 } from 'lucide-react';
 
 import type { ToolchainInfo, Notebook, NotebookSummary } from '../types/notebook';
+import { LANGUAGE_LABELS, normalizeLanguage } from '../utils/language';
 import { IconButton } from './IconButton';
 import { InteractiveBackground } from './InteractiveBackground';
 
@@ -29,6 +31,7 @@ interface HomePageProps {
   onContinueCurrent: () => void;
   onOpenPalette: () => void;
   onOpenSettings: () => void;
+  onOpenLearn?: () => void;
 }
 
 function formatUpdated(value?: string | null): string {
@@ -147,7 +150,7 @@ export function HomePage(props: HomePageProps) {
               </div>
               <div className="mt-3">
                 <span className="block text-sm font-semibold text-[var(--text-primary)]">Open Local</span>
-                <span className="block text-[11px] text-[var(--text-secondary)] mt-0.5">Load .cpp or .cppnb</span>
+                <span className="block text-[11px] text-[var(--text-secondary)] mt-0.5">Notebook or source file</span>
               </div>
             </button>
 
@@ -181,6 +184,24 @@ export function HomePage(props: HomePageProps) {
               </div>
             </button>
           </section>
+
+          {props.onOpenLearn ? (
+            <button
+              type="button"
+              className="home-action-card group flex w-full items-center gap-4 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 text-left shadow-sm transition-all duration-200 hover:border-indigo-500/50 hover:bg-[var(--bg-surface-hover)] hover:shadow-lg anim-fade-in delay-4 cursor-pointer"
+              onClick={props.onOpenLearn}
+            >
+              <div className="flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-xl bg-white/[0.04] text-[var(--text-secondary)] transition-all duration-200 group-hover:scale-105 group-hover:bg-indigo-500/15 group-hover:text-indigo-400">
+                <GraduationCap className="h-5 w-5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <span className="block text-sm font-semibold text-[var(--text-primary)]">Learn</span>
+                <span className="mt-0.5 block text-[11px] text-[var(--text-secondary)]">
+                  Lessons and official docs for C, C++, Java and Python, with practice notebooks
+                </span>
+              </div>
+            </button>
+          ) : null}
 
           {/* Recent Notebooks Section (Opaque Elevated Cards) */}
           <section className="mt-4 anim-fade-in delay-4">
@@ -216,7 +237,7 @@ export function HomePage(props: HomePageProps) {
                           {notebook.name}
                           {notebook.language && (
                             <span className="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-wider bg-[var(--bg-surface-elevated)] border border-[var(--border-subtle)] text-[var(--text-secondary)]">
-                              {notebook.language === 'cpp' ? 'C++' : notebook.language}
+                              {LANGUAGE_LABELS[normalizeLanguage(notebook.language)]}
                             </span>
                           )}
                         </span>

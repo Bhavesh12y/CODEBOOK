@@ -12,9 +12,10 @@ interface SidebarProps {
 }
 
 function FileNode({ file, onOpenNotebook }: { file: ProjectFile; onOpenNotebook: (id: string) => void }) {
-  const isNotebook = file.name.endsWith('.cppnb');
-  const id = isNotebook ? file.name.replace(/\.cppnb$/, '') : null;
-  const Icon = file.type === 'directory' ? Folder : isNotebook ? NotebookTabs : file.name.endsWith('.cpp') ? FileCode2 : FileText;
+  const isNotebook = /\.(cbnb|cppnb)$/i.test(file.name);
+  const id = isNotebook ? file.name.replace(/\.(cbnb|cppnb)$/i, '') : null;
+  const isSource = /\.(c|cc|cpp|cxx|h|hpp|java|py)$/i.test(file.name);
+  const Icon = file.type === 'directory' ? Folder : isNotebook ? NotebookTabs : isSource ? FileCode2 : FileText;
 
   return (
     <div>

@@ -1,6 +1,214 @@
 import type { Monaco } from '@monaco-editor/react';
+import type { editor as MonacoEditor, languages as MonacoLanguages } from 'monaco-editor';
+
+import { api } from '../services/api';
+import type { Notebook } from '../types/notebook';
 
 let configured = false;
+
+/* ------------------------------------------------------------------ */
+/* Cell editor registry: lets completions know which cell a model is,  */
+/* and lets the app move keyboard focus between cells.                 */
+/* ------------------------------------------------------------------ */
+
+interface CompletionHost {
+  /** The notebook as it is right now (cells, language, build options). */
+  notebook: () => Notebook;
+  /** Completions are skipped while this returns false (e.g. markdown cells). */
+  enabled?: () => boolean;
+}
+
+let completionHost: CompletionHost | null = null;
+const modelCells = new Map<string, string>();
+const cellEditors = new Map<string, MonacoEditor.IStandaloneCodeEditor>();
+/** A cell to focus once its editor mounts (e.g. a cell just inserted). */
+let pendingFocus: { cellId: string; until: number } | null = null;
+
+export function setCompletionHost(host: CompletionHost | null): void {
+  completionHost = host;
+}
+
+/** Register a cell's editor; returns the function that unregisters it. */
+export function registerCellEditor(cellId: string, editor: MonacoEditor.IStandaloneCodeEditor): () => void {
+  const bind = () => {
+    for (const [uri, id] of modelCells) if (id === cellId) modelCells.delete(uri);
+    const model = editor.getModel();
+    if (model) modelCells.set(model.uri.toString(), cellId);
+  };
+  bind();
+  const subscription = editor.onDidChangeModel(bind);
+  cellEditors.set(cellId, editor);
+  if (pendingFocus?.cellId === cellId) {
+    const fresh = Date.now() <= pendingFocus.until;
+    pendingFocus = null;
+    if (fresh) window.setTimeout(() => editor.focus(), 0);
+  }
+  return () => {
+    subscription.dispose();
+    if (cellEditors.get(cellId) === editor) cellEditors.delete(cellId);
+    for (const [uri, id] of modelCells) if (id === cellId) modelCells.delete(uri);
+  };
+}
+
+/** Put the caret in a cell's editor (now, or as soon as it mounts). */
+export function focusCellEditor(cellId: string): void {
+  const editor = cellEditors.get(cellId);
+  if (editor) {
+    pendingFocus = null;
+    window.setTimeout(() => editor.focus(), 0);
+  } else {
+    pendingFocus = { cellId, until: Date.now() + 1500 };
+  }
+}
+
+/** Translate a shortcut such as "Ctrl+Shift+P" to a Monaco keybinding. */
+export function monacoKeybinding(monaco: Monaco, shortcut: string): number | null {
+  const named: Record<string, number> = {
+    enter: monaco.KeyCode.Enter,
+    return: monaco.KeyCode.Enter,
+    space: monaco.KeyCode.Space,
+    tab: monaco.KeyCode.Tab,
+    escape: monaco.KeyCode.Escape,
+    esc: monaco.KeyCode.Escape,
+    backspace: monaco.KeyCode.Backspace,
+    delete: monaco.KeyCode.Delete,
+    arrowup: monaco.KeyCode.UpArrow,
+    up: monaco.KeyCode.UpArrow,
+    arrowdown: monaco.KeyCode.DownArrow,
+    down: monaco.KeyCode.DownArrow,
+    arrowleft: monaco.KeyCode.LeftArrow,
+    arrowright: monaco.KeyCode.RightArrow,
+  };
+  let modifiers = 0;
+  let key: number | null = null;
+  for (const raw of shortcut.split('+')) {
+    const part = raw.trim().toLowerCase();
+    if (!part) continue;
+    if (part === 'ctrl' || part === 'control' || part === 'cmd' || part === 'meta') modifiers |= monaco.KeyMod.CtrlCmd;
+    else if (part === 'shift') modifiers |= monaco.KeyMod.Shift;
+    else if (part === 'alt' || part === 'option') modifiers |= monaco.KeyMod.Alt;
+    else if (named[part] !== undefined) key = named[part];
+    else if (/^[a-z]$/.test(part)) key = (monaco.KeyCode as unknown as Record<string, number>)[`Key${part.toUpperCase()}`];
+    else if (/^[0-9]$/.test(part)) key = (monaco.KeyCode as unknown as Record<string, number>)[`Digit${part}`];
+    else if (/^f([1-9]|1[0-2])$/.test(part)) key = (monaco.KeyCode as unknown as Record<string, number>)[part.toUpperCase()];
+    else return null;
+  }
+  return key === null || key === undefined ? null : modifiers | key;
+}
+
+function completionKind(monaco: Monaco, kind: string): MonacoLanguages.CompletionItemKind {
+  const kinds = monaco.languages.CompletionItemKind;
+  switch (kind) {
+    case 'function':
+    case 'method':
+      return kinds.Function;
+    case 'class':
+    case 'type':
+    case 'struct':
+      return kinds.Class;
+    case 'module':
+    case 'namespace':
+      return kinds.Module;
+    case 'keyword':
+      return kinds.Keyword;
+    case 'field':
+    case 'property':
+      return kinds.Field;
+    case 'constant':
+      return kinds.Constant;
+    case 'snippet':
+      return kinds.Snippet;
+    case 'variable':
+    case 'param':
+      return kinds.Variable;
+    default:
+      return kinds.Text;
+  }
+}
+
+/** True when ``before`` (the text left of the caret) ends inside a line comment. */
+export function inLineComment(before: string, language: string): boolean {
+  const marker = language === 'python' ? '#' : '//';
+  let quote: string | null = null;
+  for (let i = 0; i < before.length; i += 1) {
+    const ch = before[i];
+    if (quote) {
+      if (ch === '\\') i += 1;
+      else if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") quote = ch;
+    else if (before.startsWith(marker, i)) return true;
+  }
+  return false;
+}
+
+function registerKernelCompletions(monaco: Monaco): void {
+  const triggers: Record<string, string[]> = {
+    cpp: ['.', ':', '>'],
+    c: ['.', '>'],
+    java: ['.'],
+    python: ['.'],
+  };
+  for (const [language, triggerCharacters] of Object.entries(triggers)) {
+    monaco.languages.registerCompletionItemProvider(language, {
+      triggerCharacters,
+      async provideCompletionItems(model, position, context, token) {
+        const cellId = modelCells.get(model.uri.toString());
+        const host = completionHost;
+        if (!cellId || !host || (host.enabled && !host.enabled())) return { suggestions: [] };
+        const before = model.getLineContent(position.lineNumber).slice(0, position.column - 1);
+        // ':' and '>' only matter as '::' and '->'.
+        if (context.triggerCharacter === ':' && !before.endsWith('::')) return { suggestions: [] };
+        if (context.triggerCharacter === '>' && !before.endsWith('->')) return { suggestions: [] };
+        // Nothing to complete inside a line comment.
+        if (inLineComment(before, language)) return { suggestions: [] };
+        const controller = new AbortController();
+        const subscription = token.onCancellationRequested(() => controller.abort());
+        try {
+          const notebook = host.notebook();
+          if (!notebook.cells.some((cell) => cell.id === cellId && cell.type === 'code')) return { suggestions: [] };
+          const response = await api.complete(
+            notebook,
+            cellId,
+            model.getValue(),
+            position.lineNumber,
+            position.column,
+            controller.signal,
+          );
+          if (token.isCancellationRequested) return { suggestions: [] };
+          const word = model.getWordUntilPosition(position);
+          const range = {
+            startLineNumber: position.lineNumber,
+            endLineNumber: position.lineNumber,
+            startColumn: word.startColumn,
+            endColumn: word.endColumn,
+          };
+          const seen = new Set<string>();
+          const suggestions: MonacoLanguages.CompletionItem[] = [];
+          response.items.forEach((item, index) => {
+            if (!item.label || seen.has(item.label)) return;
+            seen.add(item.label);
+            suggestions.push({
+              label: item.label,
+              kind: completionKind(monaco, item.kind),
+              detail: item.detail ?? undefined,
+              insertText: item.insertText || item.label,
+              sortText: String(index).padStart(4, '0'),
+              range,
+            });
+          });
+          return { suggestions };
+        } finally {
+          subscription.dispose();
+        }
+      },
+    });
+  }
+}
+
+/** Monaco types used by components, re-exported so they import from one place. */
+export type CellEditor = MonacoEditor.IStandaloneCodeEditor;
 
 export function languageToMonaco(language?: string): string {
   switch (language) {
@@ -19,6 +227,7 @@ export function languageToMonaco(language?: string): string {
 export function configureMonaco(monaco: Monaco): void {
   if (configured) return;
   configured = true;
+  registerKernelCompletions(monaco);
 
   monaco.editor.defineTheme('codebook-midnight', {
     base: 'vs-dark',
@@ -210,76 +419,58 @@ export function configureMonaco(monaco: Monaco): void {
     },
   });
 
-  monaco.languages.registerCompletionItemProvider('cpp', {
-    provideCompletionItems() {
-      const suggestions = [
-        ['cout', 'std::cout << $1;'],
-        ['cin', 'std::cin >> $1;'],
-        ['vector', 'std::vector<$1> $2;'],
-        ['fori', 'for (int i = 0; i < $1; ++i) {\n    $0\n}'],
-        ['main', 'int main() {\n    $0\n    return 0;\n}'],
-        ['class', 'class $1 {\npublic:\n    $1() = default;\n};'],
-      ].map(([label, insertText]) => ({
-        label,
-        kind: monaco.languages.CompletionItemKind.Snippet,
-        insertText,
-        insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
-      }));
-      return { suggestions };
-    },
-  });
+  const snippets: Record<string, Array<[string, string]>> = {
+    cpp: [
+      ['cout', 'std::cout << $1;'],
+      ['cin', 'std::cin >> $1;'],
+      ['vector', 'std::vector<$1> $2;'],
+      ['fori', 'for (int i = 0; i < $1; ++i) {\n    $0\n}'],
+      ['main', 'int main() {\n    $0\n    return 0;\n}'],
+      ['class', 'class $1 {\npublic:\n    $1() = default;\n};'],
+    ],
+    c: [
+      ['printf', 'printf("$1\\n"$2);'],
+      ['scanf', 'scanf("%$1", &$2);'],
+      ['main', 'int main() {\n    $0\n    return 0;\n}'],
+      ['struct', 'struct $1 {\n    $0\n};'],
+      ['fori', 'for (int i = 0; i < $1; ++i) {\n    $0\n}'],
+    ],
+    python: [
+      ['print', 'print($1)'],
+      ['def', 'def $1($2):\n    $0'],
+      ['class', 'class $1:\n    def __init__(self):\n        $0'],
+      ['fori', 'for i in range($1):\n    $0'],
+      ['import', 'import $1'],
+    ],
+    java: [
+      ['sout', 'System.out.println($1);'],
+      ['psvm', 'public static void main(String[] args) {\n    $0\n}'],
+      ['class', 'public class $1 {\n    $0\n}'],
+      ['fori', 'for (int i = 0; i < $1; i++) {\n    $0\n}'],
+      ['Scanner', 'Scanner scanner = new Scanner(System.in);'],
+    ],
+  };
 
-  monaco.languages.registerCompletionItemProvider('c', {
-    provideCompletionItems() {
-      const suggestions = [
-        ['printf', 'printf("$1\\n"$2);'],
-        ['scanf', 'scanf("%$1", &$2);'],
-        ['main', 'int main() {\n    $0\n    return 0;\n}'],
-        ['struct', 'struct $1 {\n    $0\n};'],
-        ['fori', 'for (int i = 0; i < $1; ++i) {\n    $0\n}'],
-      ].map(([label, insertText]) => ({
-        label,
-        kind: monaco.languages.CompletionItemKind.Snippet,
-        insertText,
-        insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
-      }));
-      return { suggestions };
-    },
-  });
-
-  monaco.languages.registerCompletionItemProvider('python', {
-    provideCompletionItems() {
-      const suggestions = [
-        ['print', 'print($1)'],
-        ['def', 'def $1($2):\n    $0'],
-        ['class', 'class $1:\n    def __init__(self):\n        $0'],
-        ['fori', 'for i in range($1):\n    $0'],
-        ['import', 'import $1'],
-      ].map(([label, insertText]) => ({
-        label,
-        kind: monaco.languages.CompletionItemKind.Snippet,
-        insertText,
-        insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
-      }));
-      return { suggestions };
-    },
-  });
-
-  monaco.languages.registerCompletionItemProvider('java', {
-    provideCompletionItems() {
-      const suggestions = [
-        ['sout', 'System.out.println($1);'],
-        ['psvm', 'public static void main(String[] args) {\n    $0\n}'],
-        ['class', 'public class $1 {\n    $0\n}'],
-        ['fori', 'for (int i = 0; i < $1; i++) {\n    $0\n}'],
-        ['Scanner', 'Scanner scanner = new Scanner(System.in);'],
-      ].map(([label, insertText]) => ({
-        label,
-        kind: monaco.languages.CompletionItemKind.Snippet,
-        insertText,
-        insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
-      }));
-      return { suggestions };
-    },
-  });
+  for (const [language, items] of Object.entries(snippets)) {
+    monaco.languages.registerCompletionItemProvider(language, {
+      provideCompletionItems(model, position) {
+        const word = model.getWordUntilPosition(position);
+        const range = {
+          startLineNumber: position.lineNumber,
+          endLineNumber: position.lineNumber,
+          startColumn: word.startColumn,
+          endColumn: word.endColumn,
+        };
+        return {
+          suggestions: items.map(([label, insertText]) => ({
+            label,
+            kind: monaco.languages.CompletionItemKind.Snippet,
+            insertText,
+            insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
+            range,
+          })),
+        };
+      },
+    });
+  }
 }

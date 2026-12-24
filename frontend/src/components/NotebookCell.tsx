@@ -1,5 +1,5 @@
-import { useRef } from 'react';
-import Editor, { type OnMount } from '@monaco-editor/react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import Editor, { type Monaco, type OnMount } from '@monaco-editor/react';
 import {
   ArrowLeftRight,
   ChevronDown,
@@ -15,10 +15,18 @@ import {
 } from 'lucide-react';
 
 import type { CellStatus, ExecutionDiagnostic, InteractiveTerminalState, NotebookCell as NotebookCellType, NotebookLanguage } from '../types/notebook';
-import { configureMonaco, languageToMonaco } from '../utils/monaco';
+import { configureMonaco, languageToMonaco, monacoKeybinding, registerCellEditor, type CellEditor } from '../utils/monaco';
 import { CellActionButton } from './CellActionButton';
 import { OutputPanel } from './OutputPanel';
 import { StatusPill } from './StatusPill';
+
+/** Editor keyboard shortcuts, as written in the settings ("Shift+Enter"). */
+export interface CellShortcuts {
+  runCell: string;
+  runCellInPlace: string;
+  runAndInsert: string;
+  commandPalette: string;
+}
 
 interface NotebookCellProps {
   cell: NotebookCellType;
@@ -45,6 +53,12 @@ interface NotebookCellProps {
   onTerminalInputSubmit?: () => void;
   onTerminalInterrupt?: () => void;
   onRun: () => void;
+  /** Shift+Enter: run, then move to the next cell. */
+  onRunAndAdvance?: () => void;
+  /** Alt+Enter: run, then insert a cell below. */
+  onRunAndInsert?: () => void;
+  onOpenPalette?: () => void;
+  shortcuts?: CellShortcuts;
   onAddCode: () => void;
   onAddMarkdown: () => void;
   onDelete: () => void;
@@ -54,6 +68,8 @@ interface NotebookCellProps {
   onClearOutput: () => void;
   onToggleType: () => void;
   onEnhanceWithAi: () => void;
+  /** Error hints / AI suggestions rendered under the outputs. */
+  assist?: ReactNode;
   onEditMarkdown: () => void;
   onDiagnosticClick: (diagnostic: ExecutionDiagnostic) => void;
 }
@@ -76,22 +92,68 @@ export function NotebookCell(props: NotebookCellProps) {
   );
   const monacoLanguage = props.cell.type === 'markdown' ? 'markdown' : languageToMonaco(props.notebookLanguage);
 
-  const onRunRef = useRef(props.onRun);
-  onRunRef.current = props.onRun;
+  // Handlers are read through refs: Monaco actions are registered once.
+  const handlersRef = useRef(props);
+  handlersRef.current = props;
   const onSelectRef = useRef(props.onSelect);
   onSelectRef.current = props.onSelect;
+  const [editor, setEditor] = useState<{ editor: CellEditor; monaco: Monaco } | null>(null);
+  const cellId = props.cell.id;
 
-  const handleMount: OnMount = (editor, monaco) => {
-    configureMonaco(monaco);
-    editor.addAction({
-      id: 'run-current-cell',
-      label: 'Run Cell',
-      keybindings: [monaco.KeyMod.Shift | monaco.KeyCode.Enter],
-      run: () => {
-        onSelectRef.current();
-        onRunRef.current();
+  useEffect(() => {
+    if (!editor) return;
+    return registerCellEditor(cellId, editor.editor);
+  }, [cellId, editor]);
+
+  const shortcuts = props.shortcuts;
+  useEffect(() => {
+    if (!editor) return;
+    const { editor: instance, monaco } = editor;
+    const bindings: Array<{ id: string; label: string; shortcut: string | undefined; run: () => void }> = [
+      {
+        id: 'codebook.run-and-advance',
+        label: 'Run Cell and Select Next',
+        shortcut: shortcuts?.runCell ?? 'Shift+Enter',
+        run: () => (handlersRef.current.onRunAndAdvance ?? handlersRef.current.onRun)(),
       },
+      {
+        id: 'codebook.run-in-place',
+        label: 'Run Cell',
+        shortcut: shortcuts?.runCellInPlace ?? 'Ctrl+Enter',
+        run: () => handlersRef.current.onRun(),
+      },
+      {
+        id: 'codebook.run-and-insert',
+        label: 'Run Cell and Insert Below',
+        shortcut: shortcuts?.runAndInsert ?? 'Alt+Enter',
+        run: () => (handlersRef.current.onRunAndInsert ?? handlersRef.current.onRun)(),
+      },
+      {
+        id: 'codebook.command-palette',
+        label: 'CodeBook: Command Palette',
+        shortcut: shortcuts?.commandPalette ?? 'Ctrl+Shift+P',
+        run: () => handlersRef.current.onOpenPalette?.(),
+      },
+    ];
+    const disposables = bindings.map((binding) => {
+      const keybinding = binding.shortcut ? monacoKeybinding(monaco, binding.shortcut) : null;
+      return instance.addAction({
+        id: binding.id,
+        label: binding.label,
+        keybindings: keybinding === null ? [] : [keybinding],
+        run: () => {
+          onSelectRef.current();
+          binding.run();
+        },
+      });
     });
+    return () => disposables.forEach((disposable) => disposable.dispose());
+  }, [editor, shortcuts?.runCell, shortcuts?.runCellInPlace, shortcuts?.runAndInsert, shortcuts?.commandPalette]);
+
+  const handleMount: OnMount = (instance, monaco) => {
+    configureMonaco(monaco);
+    setEditor({ editor: instance, monaco });
+    const editor = instance;
     editor.onDidFocusEditorWidget(() => {
       onSelectRef.current();
     });
@@ -140,7 +202,7 @@ export function NotebookCell(props: NotebookCellProps) {
         <div className="flex items-center justify-end gap-1">
           <CellActionButton
             icon={props.cell.type === 'code' ? <Play className="h-3.5 w-3.5" /> : <FileText className="h-3.5 w-3.5" />}
-            label={props.cell.type === 'code' ? 'Run cell (Shift+Enter)' : 'Render markdown'}
+            label={props.cell.type === 'code' ? `Run cell (${props.shortcuts?.runCellInPlace ?? 'Ctrl+Enter'})` : 'Render markdown'}
             onClick={props.onRun}
             disabled={props.running}
           />
@@ -164,7 +226,7 @@ export function NotebookCell(props: NotebookCellProps) {
             label="Enhance"
             variant="ai"
             onClick={props.onEnhanceWithAi}
-            disabled={props.running || !props.aiEnabled}
+            disabled={props.running || props.cell.type !== 'code'}
           />
         </div>
       </div>
@@ -217,6 +279,8 @@ export function NotebookCell(props: NotebookCellProps) {
         onTerminalInterrupt={props.onTerminalInterrupt}
         onDiagnosticClick={props.onDiagnosticClick}
       />
+
+      {props.assist}
 
       <div className="flex items-center justify-center gap-2 bg-transparent px-4 pb-2.5 pt-1 transition-opacity">
         <button

@@ -1,6 +1,10 @@
 import { FilePlus2, X } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { NotebookLanguage } from '../types/notebook';
+import { normalizeLanguage } from '../utils/language';
+import { readStored, writeStored } from '../utils/storage';
+
+const lastLanguage = (): NotebookLanguage => normalizeLanguage(readStored('last_language'));
 
 interface NewNotebookDialogProps {
   open: boolean;
@@ -11,14 +15,14 @@ interface NewNotebookDialogProps {
 export function NewNotebookDialog({ open, onClose, onCreate }: NewNotebookDialogProps) {
   const [name, setName] = useState('Untitled');
   const [description, setDescription] = useState('');
-  const [language, setLanguage] = useState<NotebookLanguage>('cpp');
+  const [language, setLanguage] = useState<NotebookLanguage>(lastLanguage);
   const nameInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (!open) return;
     setName('Untitled');
     setDescription('');
-    setLanguage('cpp');
+    setLanguage(lastLanguage());
     window.setTimeout(() => nameInputRef.current?.select(), 0);
   }, [open]);
 
@@ -26,6 +30,7 @@ export function NewNotebookDialog({ open, onClose, onCreate }: NewNotebookDialog
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
+    writeStored('last_language', language);
     onCreate({ name: name.trim() || 'Untitled', description: description.trim(), language });
   };
 

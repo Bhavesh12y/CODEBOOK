@@ -1,8 +1,8 @@
 import { useState, useEffect } from 'react';
-import { Bot, Check, Eye, Keyboard, Palette, Save, Settings, Sparkles, X, Zap } from 'lucide-react';
+import { Bot, Check, Download, Eye, Keyboard, Palette, RefreshCw, Save, Settings, Sparkles, X, Zap } from 'lucide-react';
 
 import { api } from '../services/api';
-import type { AppTheme } from '../types/notebook';
+import type { AppTheme, UpdateStatus } from '../types/notebook';
 
 export interface CodeBookSettings {
   theme: AppTheme;
@@ -19,10 +19,88 @@ export interface CodeBookSettings {
   shortcuts: {
     save: string;
     saveAs: string;
+    /** Run the cell, then select the next one (Jupyter's Shift+Enter). */
     runCell: string;
+    runCellInPlace: string;
+    runAndInsert: string;
+    commandPalette: string;
     newCodeCell: string;
     newMarkdownCell: string;
   };
+}
+
+export const DEFAULT_SHORTCUTS: CodeBookSettings['shortcuts'] = {
+  save: 'Ctrl+S',
+  saveAs: 'Ctrl+Shift+S',
+  runCell: 'Shift+Enter',
+  runCellInPlace: 'Ctrl+Enter',
+  runAndInsert: 'Alt+Enter',
+  commandPalette: 'Ctrl+Shift+P',
+  newCodeCell: 'Shift+N',
+  newMarkdownCell: 'Shift+M',
+};
+
+function updateLabel(status: UpdateStatus | null): string {
+  if (!status) return '';
+  switch (status.state) {
+    case 'checking':
+      return 'Checking for updates…';
+    case 'available':
+      return `Version ${status.version ?? ''} is available.`;
+    case 'downloading':
+      return `Downloading update${status.percent ? ` (${Math.round(status.percent)}%)` : ''}…`;
+    case 'ready':
+      return `Version ${status.version ?? ''} is ready — restart CodeBook to install it.`;
+    case 'none':
+      return 'You have the latest version.';
+    case 'unsupported':
+      return status.message || 'Updates are not available in this build.';
+    case 'error':
+      return `Update check failed: ${status.message ?? 'unknown error'}`;
+    default:
+      return '';
+  }
+}
+
+/** Version + "Check for updates", shown only in the desktop app. */
+function AboutSection() {
+  const bridge = typeof window === 'undefined' ? undefined : window.codebook;
+  const [status, setStatus] = useState<UpdateStatus | null>(null);
+  useEffect(() => bridge?.onUpdateStatus?.(setStatus), [bridge]);
+  if (!bridge?.desktop) return null;
+  const busy = status?.state === 'checking' || status?.state === 'downloading';
+  const check = async () => {
+    if (!bridge.checkForUpdates) return;
+    setStatus({ state: 'checking' });
+    try {
+      setStatus(await bridge.checkForUpdates());
+    } catch (error) {
+      setStatus({ state: 'error', message: (error as Error).message });
+    }
+  };
+  return (
+    <section className="settings-section">
+      <div className="settings-section-title">
+        <Download className="h-4 w-4" />
+        <span>About &amp; updates</span>
+      </div>
+      <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-[var(--text-secondary)]">
+        <span>
+          CodeBook <span className="font-mono text-[var(--text-primary)]">{bridge.version ?? 'dev'}</span>
+        </span>
+        <button
+          type="button"
+          onClick={() => void check()}
+          disabled={busy || !bridge.checkForUpdates}
+          className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-subtle)] px-3 py-1.5 font-medium text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)] disabled:opacity-50"
+        >
+          <RefreshCw className={`h-3.5 w-3.5 ${busy ? 'animate-spin' : ''}`} />
+          Check for updates
+        </button>
+      </div>
+      {status ? <p className="settings-note-text">{updateLabel(status)}</p> : null}
+    </section>
+  );
 }
 
 export type CppBookSettings = CodeBookSettings;
@@ -32,6 +110,9 @@ interface SettingsPanelProps {
   settings: CodeBookSettings;
   onClose: () => void;
   onChange: (settings: CodeBookSettings) => void;
+  /** Where API keys are kept: the OS credential store (desktop) or local settings (browser). */
+  keyStorage?: 'os' | 'basic' | 'none';
+  onOpenAISetup?: () => void;
 }
 
 const themes: Array<{ id: AppTheme; name: string; note: string }> = [
@@ -49,7 +130,7 @@ const themes: Array<{ id: AppTheme; name: string; note: string }> = [
 
 type ProviderStatus = 'idle' | 'testing' | 'connected' | 'limited' | 'invalid';
 
-export function SettingsPanel({ open, settings, onClose, onChange }: SettingsPanelProps) {
+export function SettingsPanel({ open, settings, onClose, onChange, keyStorage = 'none', onOpenAISetup }: SettingsPanelProps) {
   const [draft, setDraft] = useState<CodeBookSettings>(settings);
   const [savedNotice, setSavedNotice] = useState(false);
   const [providerStatus, setProviderStatus] = useState<Record<'groq' | 'gemini', { status: ProviderStatus; message: string }>>({
@@ -189,6 +270,12 @@ export function SettingsPanel({ open, settings, onClose, onChange }: SettingsPan
               />
             </label>
             <div className="settings-help-card">
+              {onOpenAISetup ? (
+                <button type="button" className="assist-button assist-button-ai mb-2" onClick={onOpenAISetup}>
+                  <Sparkles className="h-3.5 w-3.5" />
+                  Guided setup (1 minute)
+                </button>
+              ) : null}
               <div className="settings-link-row">
                 <a href="https://console.groq.com/keys" target="_blank" rel="noreferrer">
                   Create Groq key
@@ -200,7 +287,14 @@ export function SettingsPanel({ open, settings, onClose, onChange }: SettingsPan
               <ol>
                 <li>Paste your Groq and/or Gemini API keys below.</li>
                 <li>Click <strong>Test Connection</strong> to verify each key.</li>
-                <li>Keys are stored securely in local settings on your machine.</li>
+                <li>
+                  {keyStorage === 'os'
+                    ? 'Keys are encrypted with your system keychain on this computer.'
+                    : keyStorage === 'basic'
+                      ? 'Keys are kept in an app-only file on this computer (no system keychain was found).'
+                      : 'Keys are kept in this browser\'s local storage on your machine.'}{' '}
+                  They are sent only to the provider you choose.
+                </li>
               </ol>
             </div>
             <div className="ai-provider-list">
@@ -299,8 +393,20 @@ export function SettingsPanel({ open, settings, onClose, onChange }: SettingsPan
                 <input value={draft.shortcuts.saveAs} onChange={(event) => updateShortcut('saveAs', event.target.value)} />
               </label>
               <label>
-                <span>Run selected cell</span>
+                <span>Run cell, select next</span>
                 <input value={draft.shortcuts.runCell} onChange={(event) => updateShortcut('runCell', event.target.value)} />
+              </label>
+              <label>
+                <span>Run cell in place</span>
+                <input value={draft.shortcuts.runCellInPlace} onChange={(event) => updateShortcut('runCellInPlace', event.target.value)} />
+              </label>
+              <label>
+                <span>Run cell, insert below</span>
+                <input value={draft.shortcuts.runAndInsert} onChange={(event) => updateShortcut('runAndInsert', event.target.value)} />
+              </label>
+              <label>
+                <span>Command palette</span>
+                <input value={draft.shortcuts.commandPalette} onChange={(event) => updateShortcut('commandPalette', event.target.value)} />
               </label>
               <label>
                 <span>New code cell below</span>
@@ -311,8 +417,19 @@ export function SettingsPanel({ open, settings, onClose, onChange }: SettingsPan
                 <input value={draft.shortcuts.newMarkdownCell} onChange={(event) => updateShortcut('newMarkdownCell', event.target.value)} />
               </label>
             </div>
-            <p className="settings-note-text">Defaults: Ctrl+S, Ctrl+Shift+S, Shift+Enter, Shift+N, Shift+M. Type combinations in the same style.</p>
+            <p className="settings-note-text">
+              Defaults: {Object.values(DEFAULT_SHORTCUTS).join(', ')}. Type combinations in the same style; Ctrl means Cmd on macOS.
+            </p>
+            <button
+              type="button"
+              className="mt-2 text-xs font-medium text-indigo-400 hover:text-indigo-300"
+              onClick={() => update({ shortcuts: { ...DEFAULT_SHORTCUTS } })}
+            >
+              Reset shortcuts to defaults
+            </button>
           </section>
+
+          <AboutSection />
 
           <section className="settings-section settings-note">
             <Sparkles className="h-4 w-4" />

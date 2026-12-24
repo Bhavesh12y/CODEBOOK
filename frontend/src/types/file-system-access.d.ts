@@ -19,8 +19,4 @@ interface FileSystemFileHandle {
 
 interface Window {
   showSaveFilePicker?: (options?: SaveFilePickerOptions) => Promise<FileSystemFileHandle>;
-  cppbook?: {
-    apiBaseUrl?: string;
-    desktop?: boolean;
-  };
 }

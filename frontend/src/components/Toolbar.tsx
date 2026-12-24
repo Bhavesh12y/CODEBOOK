@@ -10,16 +10,27 @@ import {
   HardDriveDownload,
   Maximize2,
   Minimize2,
+  Package,
   RotateCcw,
   Save,
   SaveAll,
   Settings,
+  SlidersHorizontal,
+  Sparkles,
   Square,
   Trash2,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 
-import type { AppTheme, KernelState } from '../types/notebook';
+import type { AppTheme, KernelState, NotebookLanguage } from '../types/notebook';
+import {
+  ALL_LANGUAGES,
+  IMPORT_ACCEPT,
+  LANGUAGE_LABELS,
+  SOURCE_EXTENSIONS,
+  TOOLCHAIN_KIND,
+  normalizeLanguage,
+} from '../utils/language';
 import { IconButton } from './IconButton';
 
 interface ToolbarProps {
@@ -43,9 +54,14 @@ interface ToolbarProps {
   onSaveLocal: () => void;
   onRename?: () => void;
   onImport: (file: File) => void;
-  onExportCpp: () => void;
+  onExportSource: () => void;
   onExportPdf: () => void;
   onExportNotebook: () => void;
+  onExportIpynb?: () => void;
+  onChangeLanguage?: (language: NotebookLanguage) => void;
+  onOpenBuildSettings?: () => void;
+  onInstallPackage?: () => void;
+  paletteShortcut?: string;
   onRunCell?: () => void;
   onRunAll: () => void;
   onStop: () => void;
@@ -55,6 +71,8 @@ interface ToolbarProps {
   onToggleInspector: () => void;
   onToggleFullscreen: () => void;
   onOpenSettings: () => void;
+  aiOpen?: boolean;
+  onToggleAi?: () => void;
 }
 
 export function Toolbar(props: ToolbarProps) {
@@ -62,12 +80,16 @@ export function Toolbar(props: ToolbarProps) {
   const newRef = useRef<HTMLDivElement | null>(null);
   const moreRef = useRef<HTMLDivElement | null>(null);
   const exportRef = useRef<HTMLDivElement | null>(null);
+  const languageRef = useRef<HTMLDivElement | null>(null);
+  const [languageOpen, setLanguageOpen] = useState(false);
   const [newOpen, setNewOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
+  const language = normalizeLanguage(props.notebookLanguage);
+  const toolKind = TOOLCHAIN_KIND[language];
   const toolchainLabel = props.kernel.toolchain?.available
-    ? `${props.kernel.toolchain.name ?? 'Compiler'} ${props.kernel.toolchain.version ?? ''}`.trim()
-    : props.kernel.toolchain?.error ?? 'Compiler unavailable';
+    ? `${props.kernel.toolchain.name ?? toolKind} ${props.kernel.toolchain.version ?? ''}`.trim()
+    : props.kernel.toolchain?.error ?? `${LANGUAGE_LABELS[language]} ${toolKind.toLowerCase()} unavailable`;
 
   useEffect(() => {
     const handler = (event: MouseEvent) => {
@@ -80,6 +102,9 @@ export function Toolbar(props: ToolbarProps) {
       if (!exportRef.current?.contains(event.target as Node)) {
         setExportOpen(false);
       }
+      if (!languageRef.current?.contains(event.target as Node)) {
+        setLanguageOpen(false);
+      }
     };
     window.addEventListener('mousedown', handler);
     return () => window.removeEventListener('mousedown', handler);
@@ -89,6 +114,7 @@ export function Toolbar(props: ToolbarProps) {
     setNewOpen(false);
     setMoreOpen(false);
     setExportOpen(false);
+    setLanguageOpen(false);
     action();
   };
 
@@ -140,14 +166,20 @@ export function Toolbar(props: ToolbarProps) {
           />
           {exportOpen ? (
             <div className="toolbar-menu">
-              <button type="button" onClick={() => menuAction(props.onExportCpp)}>
+              <button type="button" onClick={() => menuAction(props.onExportSource)}>
                 <Download className="h-4 w-4" />
-                C++ source
+                {LANGUAGE_LABELS[language]} source (.{SOURCE_EXTENSIONS[language].ext})
               </button>
               <button type="button" onClick={() => menuAction(props.onExportNotebook)}>
                 <Download className="h-4 w-4" />
-                Notebook .cppnb
+                Notebook (.cbnb)
               </button>
+              {props.onExportIpynb ? (
+                <button type="button" onClick={() => menuAction(props.onExportIpynb!)}>
+                  <Download className="h-4 w-4" />
+                  Jupyter notebook (.ipynb)
+                </button>
+              ) : null}
               <button type="button" onClick={() => menuAction(props.onExportPdf)}>
                 <Download className="h-4 w-4" />
                 PDF with outputs
@@ -157,6 +189,15 @@ export function Toolbar(props: ToolbarProps) {
         </div>
 
         <span className="mx-1 h-4 w-px bg-[var(--border-subtle)]" />
+        {props.onToggleAi ? (
+          <IconButton
+            icon={<Sparkles className="h-4 w-4" />}
+            label="AI"
+            active={props.aiOpen}
+            onClick={props.onToggleAi}
+            showLabel
+          />
+        ) : null}
         <IconButton icon={<Settings className="h-4 w-4" />} label="Settings" onClick={props.onOpenSettings} showLabel />
         
         <div ref={moreRef} className="toolbar-more">
@@ -181,6 +222,18 @@ export function Toolbar(props: ToolbarProps) {
                 <HardDriveDownload className="h-4 w-4" />
                 Save local copy
               </button>
+              {language !== 'python' && props.onOpenBuildSettings ? (
+                <button type="button" onClick={() => menuAction(props.onOpenBuildSettings!)}>
+                  <SlidersHorizontal className="h-4 w-4" />
+                  Build settings…
+                </button>
+              ) : null}
+              {language === 'python' && props.onInstallPackage ? (
+                <button type="button" onClick={() => menuAction(props.onInstallPackage!)}>
+                  <Package className="h-4 w-4" />
+                  Install package…
+                </button>
+              ) : null}
               <button type="button" onClick={() => menuAction(props.onRestart)}>
                 <RotateCcw className="h-4 w-4" />
                 Restart kernel
@@ -212,7 +265,7 @@ export function Toolbar(props: ToolbarProps) {
           type="button"
           className="group transition-opacity hover:opacity-80 focus:outline-none cursor-pointer"
           onClick={props.onOpenPalette}
-          title="Command Palette (Shift+K / CODEBOOK)"
+          title={`Command palette (${props.paletteShortcut ?? 'Ctrl+Shift+P'})`}
         >
           <span className="text-[13px] font-bold tracking-[0.25em] text-[var(--text-primary)] select-none">
             CODEBOOK
@@ -226,11 +279,34 @@ export function Toolbar(props: ToolbarProps) {
         <IconButton icon={<Square className="h-4 w-4 text-rose-400" />} label="Stop" onClick={props.onStop} disabled={!props.running} showLabel />
         <span className="mx-1 h-4 w-px bg-[var(--border-subtle)]" />
         
-        {props.notebookLanguage && (
-          <span className="px-1.5 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider bg-[var(--bg-surface-elevated)] border border-[var(--border-subtle)] text-[var(--text-secondary)]">
-            {props.notebookLanguage === 'cpp' ? 'C++' : props.notebookLanguage}
-          </span>
-        )}
+        <div ref={languageRef} className="toolbar-more">
+          <button
+            type="button"
+            title={props.onChangeLanguage ? 'Change notebook language' : 'Notebook language'}
+            disabled={!props.onChangeLanguage || props.running}
+            onClick={() => setLanguageOpen((open) => !open)}
+            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider bg-[var(--bg-surface-elevated)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:cursor-default"
+          >
+            {LANGUAGE_LABELS[language]}
+            {props.onChangeLanguage ? <ChevronDown className="h-3 w-3" /> : null}
+          </button>
+          {languageOpen && props.onChangeLanguage ? (
+            <div className="toolbar-menu toolbar-menu-right">
+              {ALL_LANGUAGES.map((item) => (
+                <button
+                  key={item}
+                  type="button"
+                  disabled={item === language}
+                  onClick={() => menuAction(() => props.onChangeLanguage!(item))}
+                >
+                  <Braces className="h-4 w-4" />
+                  {LANGUAGE_LABELS[item]}
+                  {item === language ? ' (current)' : ''}
+                </button>
+              ))}
+            </div>
+          ) : null}
+        </div>
 
         <div className="hidden max-w-48 truncate text-xs text-[var(--text-secondary)] select-none xl:block" title={toolchainLabel}>
           {toolchainLabel}
@@ -241,7 +317,7 @@ export function Toolbar(props: ToolbarProps) {
         ref={fileInputRef}
         className="hidden"
         type="file"
-        accept=".cpp,.cc,.cxx,.hpp,.h,.cppnb"
+        accept={IMPORT_ACCEPT}
         onChange={(event) => {
           const file = event.target.files?.[0];
           if (file) props.onImport(file);

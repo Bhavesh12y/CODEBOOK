@@ -1,18 +1,77 @@
 /// <reference types="vite/client" />
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import { Pencil } from 'lucide-react';
 
 import { CommandPalette, type PaletteCommand } from '../components/CommandPalette';
 import { HomePage } from '../components/HomePage';
+import type { LearnAiQuestion } from '../components/learn/LearnPage';
 import { NewNotebookDialog } from '../components/NewNotebookDialog';
-import { SettingsPanel, type CppBookSettings } from '../components/SettingsPanel';
+import { DEFAULT_SHORTCUTS, SettingsPanel, type CppBookSettings } from '../components/SettingsPanel';
+import { BuildSettingsDialog } from '../components/BuildSettingsDialog';
+import { DialogHost } from '../components/DialogHost';
+import { ToolchainNotice } from '../components/ToolchainNotice';
+import { AISetupDialog } from '../components/AISetupDialog';
+import { CellAssist, type AISuggestion, type CellUndo } from '../components/CellAssist';
 import { AIChatPanel, type ChatMessage } from '../components/AIChatPanel';
 import { NotebookCell } from '../components/NotebookCell';
 import { Toolbar } from '../components/Toolbar';
 import { VariableInspector } from '../components/VariableInspector';
-import type { AppTheme, CellType, ExecutionDiagnostic, InteractiveTerminalState, TerminalLine } from '../types/notebook';
+import type {
+  AITask,
+  AppTheme,
+  CellOutput,
+  CellType,
+  ErrorHint,
+  NotebookCell as NotebookCellModel,
+  ExecutionDiagnostic,
+  InteractiveTerminalState,
+  NotebookLanguage,
+  TerminalLine,
+} from '../types/notebook';
 import { useNotebookController } from '../hooks/useNotebookController';
-import { api, interactiveExecutionUrl } from '../services/api';
+import { api, executionCells, interactiveExecutionUrl } from '../services/api';
+import {
+  ALL_LANGUAGES,
+  IMPORT_ACCEPT,
+  LANGUAGE_LABELS,
+  isCompiledLanguage,
+  normalizeLanguage,
+  promptFromSource,
+  sourceReadsStdin,
+} from '../utils/language';
+import { readStored, readStoredJson, writeStored, writeStoredJson } from '../utils/storage';
+import { askConfirm, askText } from '../utils/dialogs';
+import { focusCellEditor, setCompletionHost } from '../utils/monaco';
+import { nextCellId } from '../utils/notebook';
+import {
+  keyStorageKind,
+  loadVaultKeys,
+  saveVaultKeys,
+  setCachedAiKeys,
+  type AIProvider,
+} from '../utils/aiKeys';
+
+const AI_TASK_NAMES: Record<AITask, string> = {
+  fix: 'Fix with AI',
+  explain: 'Explain with AI',
+  optimize: 'Optimize with AI',
+  enhance: 'Enhance with AI',
+};
+
+/** Text of a cell's error / stderr outputs (what the AI and the explainer read). */
+function errorTextOf(cell: NotebookCellModel): string {
+  return cell.outputs
+    .filter((output) => output.type === 'error' || output.type === 'stderr')
+    .map((output) => output.text)
+    .join('\n');
+}
+
+function hasErrorOutput(cell: NotebookCellModel): boolean {
+  return cell.type === 'code' && cell.outputs.some((output) => output.type === 'error');
+}
+
+/** Package specs accepted by "Install Python package" (no shell syntax). */
+const PIP_SPEC = /^[A-Za-z0-9][A-Za-z0-9._\-\[\],<>=!~ ]*$/;
 
 const variableInspectorEnabled = import.meta.env.VITE_ENABLE_VARIABLE_INSPECTOR === 'true';
 
@@ -20,77 +79,37 @@ const defaultSettings: CppBookSettings = {
   theme: 'midnight',
   aiEnabled: false,
   aiProvider: 'groq',
-  groqModel: 'llama-3.3-70b-versatile',
-  geminiModel: 'gemini-1.5-flash',
+  groqModel: '',
+  geminiModel: '',
   groqApiKey: '',
   geminiApiKey: '',
   smoothCaret: true,
   toolbarCaptions: true,
   autosave: true,
   continueOnError: false,
-  shortcuts: {
-    save: 'Ctrl+S',
-    saveAs: 'Ctrl+Shift+S',
-    runCell: 'Shift+Enter',
-    newCodeCell: 'Shift+N',
-    newMarkdownCell: 'Shift+M',
-  },
+  shortcuts: { ...DEFAULT_SHORTCUTS },
 };
 
 function loadSettings(): CppBookSettings {
-  try {
-    const raw = localStorage.getItem('codebook.settings') ?? localStorage.getItem('cppbook.settings') ?? '{}';
-    const parsed = JSON.parse(raw) as Partial<CppBookSettings> & {
-      aiModel?: string;
-      geminiApiKeys?: string[];
-    };
-    const legacyGeminiKey = parsed.geminiApiKey || parsed.geminiApiKeys?.find((key) => key?.trim()) || '';
-    return {
-      ...defaultSettings,
-      ...parsed,
-      aiProvider: 'groq',
-      groqModel: 'llama-3.3-70b-versatile',
-      geminiModel: 'gemini-1.5-flash',
-      groqApiKey: parsed.groqApiKey ?? '',
-      geminiApiKey: legacyGeminiKey,
-      shortcuts: { ...defaultSettings.shortcuts, ...(parsed.shortcuts ?? {}) },
-    };
-  } catch {
-    return defaultSettings;
-  }
+  const parsed = readStoredJson<Partial<CppBookSettings> & { aiModel?: string; geminiApiKeys?: string[] }>('settings', {});
+  const legacyGeminiKey = parsed.geminiApiKey || parsed.geminiApiKeys?.find((key) => key?.trim()) || '';
+  return {
+    ...defaultSettings,
+    ...parsed,
+    aiProvider: 'groq',
+    groqModel: parsed.groqModel ?? '',
+    geminiModel: parsed.geminiModel ?? '',
+    groqApiKey: parsed.groqApiKey ?? '',
+    geminiApiKey: legacyGeminiKey,
+    shortcuts: { ...defaultSettings.shortcuts, ...(parsed.shortcuts ?? {}) },
+  };
 }
+
+// The Learn segment (lessons + Alpha) loads only when opened.
+const LearnPage = lazy(() => import('../components/learn/LearnPage').then((module) => ({ default: module.LearnPage })));
 
 function monacoTheme(theme: AppTheme): string {
   return theme === 'daylight' ? 'codebook-daylight' : `codebook-${theme}`;
-}
-
-function sourceReadsStdin(source: string, language?: string): boolean {
-  switch (language) {
-    case 'c':
-      return /\bscanf\s*\(|\bfgets\s*\(|\bgetchar\s*\(|\bgets\s*\(/.test(source);
-    case 'java':
-      return /\bnew\s+Scanner\s*\(|\bSystem\.in\b|\bBufferedReader\b|\bConsole\b/.test(source);
-    case 'python':
-      return /\binput\s*\(/.test(source);
-    case 'cpp':
-    default:
-      return /\b(?:std::)?cin\b|\b(?:std::)?getline\s*\(|\bscanf\s*\(|\bfgets\s*\(|\bgetchar\s*\(/.test(source);
-  }
-}
-
-function promptFromSource(source: string, language?: string): string {
-  if (language === 'python') {
-    const inputMatch = source.match(/input\s*\(\s*["'`]([^"'`]{1,120})["'`]\s*\)/);
-    if (inputMatch?.[1]?.trim()) return inputMatch[1].trim();
-  } else if (language === 'c') {
-    const printfMatch = source.match(/printf\s*\(\s*["'`]([^"'`]{1,120})["'`]/);
-    if (printfMatch?.[1]?.trim()) return printfMatch[1].trim();
-  } else if (language === 'java') {
-    const soutMatch = source.match(/System\.out\.print(?:ln)?\s*\(\s*["'`]([^"'`]{1,120})["'`]/);
-    if (soutMatch?.[1]?.trim()) return soutMatch[1].trim();
-  }
-  const promptMatch = source.match(/(?:std::)?cout\s*<<\s*["'`]([^"'`]{1,120})["'`]/);
-  return promptMatch?.[1]?.trim() || 'stdin>';
 }
 
 function normalizeShortcut(value: string): string {
@@ -119,7 +138,9 @@ function eventShortcut(event: KeyboardEvent): string {
 }
 
 export function App() {
-  const { state, selectedCell, dispatch, actions } = useNotebookController();
+  const { state, stateRef, selectedCell, dispatch, actions } = useNotebookController();
+  const notebookLanguage = normalizeLanguage(state.notebook.metadata.language);
+  const selectedIndex = Math.max(0, state.notebook.cells.findIndex((cell) => cell.id === selectedCell?.id));
   const localFileInputRef = useRef<HTMLInputElement | null>(null);
   const actionsRef = useRef(actions);
   const selectedCellIdRef = useRef(state.selectedCellId);
@@ -127,6 +148,8 @@ export function App() {
   const cellInputsRef = useRef<Record<string, string>>({});
   const notebookCellsRef = useRef(state.notebook.cells);
   const [newNotebookOpen, setNewNotebookOpen] = useState(false);
+  const [buildSettingsOpen, setBuildSettingsOpen] = useState(false);
+  const [checkingToolchain, setCheckingToolchain] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settings, setSettingsState] = useState<CppBookSettings>(() => loadSettings());
@@ -134,10 +157,12 @@ export function App() {
   const [aiOpen, setAiOpen] = useState(false);
   const [aiBusy, setAiBusy] = useState(false);
   const [aiMessages, setAiMessages] = useState<ChatMessage[]>([]);
+  const aiMessagesRef = useRef<ChatMessage[]>([]);
+  aiMessagesRef.current = aiMessages;
   const [aiDraft, setAiDraft] = useState('');
   const [aiPanelWidth, setAiPanelWidth] = useState<number>(() => {
     try {
-      const saved = Number(localStorage.getItem('cppbook.ai_panel_width'));
+      const saved = Number(readStored('ai_panel_width'));
       if (saved && saved >= 280 && saved <= 1200) return saved;
     } catch {
       // ignore
@@ -152,10 +177,37 @@ export function App() {
   const selectedCellId = state.selectedCellId;
   const running = Boolean(state.runningCellId);
 
+  // ---- AI state: setup wizard, per-cell suggestions / error hints / undo
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+  const [aiSetup, setAiSetup] = useState<{ open: boolean; reason?: string | null }>({ open: false });
+  const pendingAiRef = useRef<(() => void) | null>(null);
+  const [keyStorage, setKeyStorage] = useState<'os' | 'basic' | 'none'>('none');
+  const keyStorageRef = useRef<'os' | 'basic' | 'none'>('none');
+  const [aiSuggestions, setAiSuggestions] = useState<Record<string, AISuggestion>>({});
+  const aiRequestIdsRef = useRef<Record<string, number>>({});
+  const [cellUndo, setCellUndo] = useState<Record<string, CellUndo>>({});
+  const [errorHints, setErrorHints] = useState<Record<string, { source: string; hints: ErrorHint[] }>>({});
+  const hintedOutputsRef = useRef(new Map<string, CellOutput[]>());
+
+  /** Save settings; in the desktop app API keys go to the OS credential store, not localStorage. */
+  const persistSettings = (next: CppBookSettings) => {
+    const keys = { groq: next.groqApiKey.trim(), gemini: next.geminiApiKey.trim() };
+    setCachedAiKeys(keys);
+    if (keyStorageRef.current !== 'none') {
+      const stored: Record<string, unknown> = { ...next, groqApiKey: '', geminiApiKey: '' };
+      delete stored.geminiApiKeys; // legacy plaintext list
+      writeStoredJson('settings', stored);
+      void saveVaultKeys(keys);
+    } else {
+      writeStoredJson('settings', next);
+    }
+  };
+
   const setSettings = (next: CppBookSettings) => {
     setSettingsState(next);
-    localStorage.setItem('codebook.settings', JSON.stringify(next));
-    localStorage.setItem('cppbook.settings', JSON.stringify(next));
+    settingsRef.current = next;
+    persistSettings(next);
     dispatch({ type: 'SET_THEME', theme: next.theme });
     dispatch({ type: 'SET_CONTINUE_ON_ERROR', value: next.continueOnError });
     document.documentElement.dataset.smoothCaret = next.smoothCaret ? 'true' : 'false';
@@ -180,7 +232,10 @@ export function App() {
       outputs: [
         {
           type: 'input',
-          text: promptFromSource(state.notebook.cells.find((cell) => cell.id === cellId)?.source ?? ''),
+          text: promptFromSource(
+            stateRef.current.notebook.cells.find((cell) => cell.id === cellId)?.source ?? '',
+            stateRef.current.notebook.metadata.language,
+          ),
         },
       ],
     });
@@ -243,103 +298,150 @@ export function App() {
     });
   };
 
-  const startInteractiveCell = (cellId: string) => {
-    const cell = state.notebook.cells.find((item) => item.id === cellId);
-    if (!cell) return;
+  /** Run a cell in the interactive terminal.  Resolves with ``true`` when the
+   * program exits with code 0.  Reads the *current* notebook from stateRef so
+   * it is safe to call from keyboard handlers and the Run All loop. */
+  const startInteractiveCell = (cellId: string): Promise<boolean> => {
+    const notebook = stateRef.current.notebook;
+    const cell = notebook.cells.find((item) => item.id === cellId);
+    if (!cell) return Promise.resolve(false);
     terminalSocketsRef.current[cellId]?.close();
+    const runAllActive = stateRef.current.runAllActive;
     dispatch({ type: 'SELECT_CELL', cellId });
     dispatch({ type: 'SET_CELL_STATUS', cellId, status: 'running' });
-    dispatch({ type: 'SET_RUNNING', cellId });
-    dispatch({ type: 'SET_STATUS_TEXT', text: `Running interactive cell ${state.notebook.cells.findIndex((item) => item.id === cellId) + 1}` });
-    // Clear any stale batch outputs from previous runs so only the terminal is shown
+    dispatch({ type: 'SET_RUNNING', cellId, runAllActive });
+    dispatch({ type: 'SET_STATUS_TEXT', text: `Running interactive cell ${notebook.cells.findIndex((item) => item.id === cellId) + 1}` });
     dispatch({ type: 'CLEAR_OUTPUTS', cellId });
-    // Reset terminal state with empty lines array
+    dispatch({ type: 'SET_CELL_STATUS', cellId, status: 'running' });
     setTerminals((current) => ({
       ...current,
-      [cellId]: { status: 'compiling', lines: [], stdout: '', stderr: '', exitCode: null, elapsed: null },
+      [cellId]: {
+        status: isCompiledLanguage(notebook.metadata.language) ? 'compiling' : 'running',
+        lines: [],
+        stdout: '',
+        stderr: '',
+        exitCode: null,
+        elapsed: null,
+      },
     }));
-    // Reset buffer
     terminalBuffersRef.current[cellId] = { lines: [], timer: null };
-    const socket = new WebSocket(interactiveExecutionUrl());
-    terminalSocketsRef.current[cellId] = socket;
-    const openTimeout = window.setTimeout(() => {
-      if (socket.readyState === WebSocket.CONNECTING) {
-        appendTerminalText(cellId, 'stderr', 'Interactive terminal could not connect to the backend.\n');
-        socket.close();
-        dispatch({ type: 'SET_RUNNING', cellId: null, runAllActive: false });
-        dispatch({ type: 'SET_CELL_STATUS', cellId, status: 'error' });
-        setTerminals((current) => ({
-          ...current,
-          [cellId]: { ...(current[cellId] ?? { lines: [], stdout: '', stderr: '' }), status: 'error' },
-        }));
-      }
-    }, 4000);
-    socket.addEventListener('open', () => {
-      window.clearTimeout(openTimeout);
-      socket.send(
-        JSON.stringify({
-          notebookId: state.notebook.id ?? 'unsaved',
-          cellId,
-          code: cell.source,
-          language: state.notebook.metadata.language || 'cpp',
-          cells: state.notebook.cells.map((item) => ({
-            id: item.id,
-            type: item.type,
-            source: item.source,
-            committed: item.id !== cellId && item.status === 'success',
-          })),
-        }),
-      );
-    });
-    socket.addEventListener('message', (event) => {
-      const message = JSON.parse(event.data) as {
-        type: 'status' | 'stdout' | 'stderr' | 'error' | 'exit';
-        status?: InteractiveTerminalState['status'];
-        text?: string;
-        code?: number | null;
-        elapsed?: number | null;
-      };
-      if (message.type === 'status') {
-        setTerminals((current) => ({
-          ...current,
-          [cellId]: { ...(current[cellId] ?? { lines: [], stdout: '', stderr: '' }), status: message.status ?? 'running' },
-        }));
-      } else if (message.type === 'stdout' || message.type === 'stderr') {
-        appendTerminalText(cellId, message.type, message.text ?? '');
-      } else if (message.type === 'error') {
-        appendTerminalText(cellId, 'stderr', message.text ?? 'Interactive execution failed.');
-        setTerminals((current) => ({
-          ...current,
-          [cellId]: { ...(current[cellId] ?? { lines: [], stdout: '', stderr: '' }), status: 'error' },
-        }));
-      } else if (message.type === 'exit') {
+
+    return new Promise<boolean>((resolve) => {
+      let settled = false;
+      const settle = (ok: boolean, status: 'success' | 'error' | 'stopped', text: string, elapsed: number | null = null) => {
+        if (settled) return;
+        settled = true;
         flushTerminalText(cellId);
-        setTerminals((current) => ({
-          ...current,
-          [cellId]: {
-            ...(current[cellId] ?? { lines: [], stdout: '', stderr: '' }),
-            status: message.code === 0 ? 'exited' : 'error',
-            exitCode: message.code ?? null,
-            elapsed: message.elapsed ?? null,
-          },
-        }));
-        dispatch({ type: 'SET_RUNNING', cellId: null, runAllActive: false });
-        dispatch({ type: 'SET_CELL_STATUS', cellId, status: message.code === 0 ? 'success' : 'error', executionTime: message.elapsed ?? null });
-        dispatch({ type: 'SET_STATUS_TEXT', text: message.code === 0 ? 'Ready' : `Interactive cell exited with ${message.code ?? 'error'}` });
-        terminalSocketsRef.current[cellId]?.close();
+        dispatch({ type: 'SET_CELL_STATUS', cellId, status, executionTime: elapsed });
+        if (!stateRef.current.runAllActive) {
+          dispatch({ type: 'SET_RUNNING', cellId: null, runAllActive: false });
+        }
+        dispatch({ type: 'SET_STATUS_TEXT', text });
         delete terminalSocketsRef.current[cellId];
         delete terminalBuffersRef.current[cellId];
-      }
-    });
-    socket.addEventListener('error', () => {
-      window.clearTimeout(openTimeout);
-      appendTerminalText(cellId, 'stderr', 'Interactive terminal connection failed.\n');
-      dispatch({ type: 'SET_RUNNING', cellId: null, runAllActive: false });
-      dispatch({ type: 'SET_CELL_STATUS', cellId, status: 'error' });
-      setTerminals((current) => ({
-        ...current,
-        [cellId]: { ...(current[cellId] ?? { lines: [], stdout: '', stderr: '' }), status: 'error' },
-      }));
+        resolve(ok);
+      };
+
+      const socket = new WebSocket(interactiveExecutionUrl());
+      terminalSocketsRef.current[cellId] = socket;
+      const openTimeout = window.setTimeout(() => {
+        if (socket.readyState === WebSocket.CONNECTING) {
+          appendTerminalText(cellId, 'stderr', 'Interactive terminal could not connect to the backend.\n');
+          socket.close();
+          setTerminals((current) => ({ ...current, [cellId]: { ...(current[cellId] ?? { lines: [], stdout: '', stderr: '' }), status: 'error' } }));
+          settle(false, 'error', 'Interactive terminal could not connect');
+        }
+      }, 4000);
+
+      socket.addEventListener('open', () => {
+        window.clearTimeout(openTimeout);
+        const latest = stateRef.current.notebook;
+        const latestCell = latest.cells.find((item) => item.id === cellId) ?? cell;
+        socket.send(
+          JSON.stringify({
+            notebookId: latest.id ?? 'unsaved',
+            cellId,
+            code: latestCell.source,
+            language: latest.metadata.language || 'cpp',
+            cells: executionCells(latest, cellId),
+            options: latest.metadata.buildOptions ?? undefined,
+          }),
+        );
+      });
+      socket.addEventListener('message', (event) => {
+        let message: {
+          type: 'status' | 'stdout' | 'stderr' | 'error' | 'exit' | 'display' | 'notice';
+          status?: InteractiveTerminalState['status'];
+          text?: string;
+          mime?: string;
+          data?: string;
+          code?: number | null;
+          elapsed?: number | null;
+          diagnostics?: ExecutionDiagnostic[];
+        };
+        try {
+          message = JSON.parse(event.data);
+        } catch {
+          return;
+        }
+        if (message.type === 'status') {
+          setTerminals((current) => ({
+            ...current,
+            [cellId]: { ...(current[cellId] ?? { lines: [], stdout: '', stderr: '' }), status: message.status ?? 'running' },
+          }));
+        } else if (message.type === 'stdout' || message.type === 'stderr') {
+          if (message.text) appendTerminalText(cellId, message.type, message.text);
+          if (message.diagnostics?.length) {
+            dispatch({
+              type: 'SET_CELL_OUTPUT',
+              cellId,
+              outputs: [{ type: 'error', text: message.text || message.diagnostics.map((d) => d.message).join('\n'), diagnostics: message.diagnostics }],
+            });
+          }
+        } else if (message.type === 'display' && message.mime) {
+          flushTerminalText(cellId);
+          const display = { mime: message.mime, data: message.data ?? '', text: message.text ?? '' };
+          setTerminals((current) => {
+            const previous = current[cellId] ?? { status: 'running' as const, lines: [], stdout: '', stderr: '' };
+            return { ...current, [cellId]: { ...previous, displays: [...(previous.displays ?? []), display] } };
+          });
+        } else if (message.type === 'notice' && message.text) {
+          const notice = message.text;
+          setTerminals((current) => {
+            const previous = current[cellId] ?? { status: 'running' as const, lines: [], stdout: '', stderr: '' };
+            return { ...current, [cellId]: { ...previous, notices: [...(previous.notices ?? []), notice] } };
+          });
+        } else if (message.type === 'error') {
+          appendTerminalText(cellId, 'stderr', `${message.text ?? 'Interactive execution failed.'}\n`);
+          setTerminals((current) => ({
+            ...current,
+            [cellId]: { ...(current[cellId] ?? { lines: [], stdout: '', stderr: '' }), status: 'error' },
+          }));
+        } else if (message.type === 'exit') {
+          const ok = message.code === 0;
+          setTerminals((current) => ({
+            ...current,
+            [cellId]: {
+              ...(current[cellId] ?? { lines: [], stdout: '', stderr: '' }),
+              status: ok ? 'exited' : 'error',
+              exitCode: message.code ?? null,
+              elapsed: message.elapsed ?? null,
+            },
+          }));
+          socket.close();
+          settle(ok, ok ? 'success' : 'error', ok ? 'Ready' : `Interactive cell exited with ${message.code ?? 'error'}`, message.elapsed ?? null);
+        }
+      });
+      socket.addEventListener('error', () => {
+        window.clearTimeout(openTimeout);
+        appendTerminalText(cellId, 'stderr', 'Interactive terminal connection failed.\n');
+        setTerminals((current) => ({ ...current, [cellId]: { ...(current[cellId] ?? { lines: [], stdout: '', stderr: '' }), status: 'error' } }));
+        settle(false, 'error', 'Interactive terminal connection failed');
+      });
+      socket.addEventListener('close', () => {
+        window.clearTimeout(openTimeout);
+        settle(false, 'stopped', 'Interactive cell stopped');
+      });
     });
   };
 
@@ -360,27 +462,44 @@ export function App() {
     setTerminalInputs((current) => ({ ...current, [cellId]: '' }));
   };
 
-  const runCellFromUi = (cellId: string, selectNext = false, insertBelow = false) => {
-    const cell = state.notebook.cells.find((item) => item.id === cellId);
-    const input = cellInputs[cellId] ?? '';
-    if (cell?.type === 'code' && sourceReadsStdin(cell.source, state.notebook.metadata.language)) {
-      startInteractiveCell(cellId);
+  const cellNeedsTerminal = (cell: { type: string; source: string }) =>
+    cell.type === 'code' && sourceReadsStdin(cell.source, stateRef.current.notebook.metadata.language);
+
+  /** Run a cell.  ``then`` says where the caret goes, like Jupyter:
+   * 'stay' (Ctrl+Enter), 'next' (Shift+Enter; adds a cell at the end) or
+   * 'insert' (Alt+Enter).  Focus moves right away, not after the run. */
+  const runCellFromUi = (cellId: string, then: 'stay' | 'next' | 'insert' = 'stay') => {
+    const cell = stateRef.current.notebook.cells.find((item) => item.id === cellId);
+    if (!cell) return;
+    const interactive = cellNeedsTerminal(cell);
+    if (interactive) {
+      // The caret stays here: the terminal below needs the user's input.
+      void startInteractiveCell(cellId);
       return;
     }
-    void actions.runCell(cellId, selectNext, insertBelow, input);
+    if (then === 'insert') {
+      dispatch({ type: 'ADD_CELL', cellType: 'code', afterId: cellId });
+      focusCellEditor(stateRef.current.selectedCellId);
+    } else if (then === 'next') {
+      const next = nextCellId(stateRef.current.notebook.cells, cellId);
+      if (next) {
+        dispatch({ type: 'SELECT_CELL', cellId: next });
+      } else {
+        dispatch({ type: 'ADD_CELL', cellType: 'code', afterId: cellId });
+      }
+      focusCellEditor(stateRef.current.selectedCellId);
+    }
+    void actions.runCell(cellId, false, false, cellInputsRef.current[cellId] ?? '');
   };
 
   const runAllFromUi = () => {
-    const input = stdinForAll();
-    const waitingCell = state.notebook.cells.find(
-      (cell) => cell.type === 'code' && sourceReadsStdin(cell.source, state.notebook.metadata.language),
-    );
-    if (waitingCell) {
-      startInteractiveCell(waitingCell.id);
-      return;
-    }
-    void actions.runAll(input);
+    void actions.runAll(stdinForAll(), { needsInteractive: cellNeedsTerminal, runInteractive: startInteractiveCell });
   };
+
+  // The global keydown handler is registered once per shortcut change; it
+  // calls through this ref so it always uses the latest closures.
+  const runCellFromUiRef = useRef(runCellFromUi);
+  runCellFromUiRef.current = runCellFromUi;
 
   const stopExecution = () => {
     Object.values(terminalSocketsRef.current).forEach((socket) => {
@@ -402,10 +521,42 @@ export function App() {
   });
 
   useEffect(() => {
+    setCachedAiKeys({ groq: settingsRef.current.groqApiKey, gemini: settingsRef.current.geminiApiKey });
+    let cancelled = false;
+    void (async () => {
+      const kind = await keyStorageKind();
+      if (cancelled || kind === 'none') return;
+      const vault = (await loadVaultKeys()) ?? { groq: '', gemini: '' };
+      const local = { groq: settingsRef.current.groqApiKey.trim(), gemini: settingsRef.current.geminiApiKey.trim() };
+      const merged = { groq: vault.groq || local.groq, gemini: vault.gemini || local.gemini };
+      // Move keys saved by older versions out of localStorage.
+      if ((local.groq && !vault.groq) || (local.gemini && !vault.gemini)) {
+        if (!(await saveVaultKeys(merged))) return; // keep them where they are
+      }
+      if (cancelled) return;
+      keyStorageRef.current = kind;
+      setKeyStorage(kind);
+      const next = { ...settingsRef.current, groqApiKey: merged.groq, geminiApiKey: merged.gemini };
+      setSettingsState(next);
+      settingsRef.current = next;
+      persistSettings(next);
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // Runs once at start-up.
+  }, []);
+
+  useEffect(() => {
+    setCompletionHost({ notebook: () => stateRef.current.notebook });
+    return () => setCompletionHost(null);
+  }, [stateRef]);
+
+  useEffect(() => {
     dispatch({ type: 'SET_THEME', theme: settings.theme });
     dispatch({ type: 'SET_CONTINUE_ON_ERROR', value: settings.continueOnError });
     document.documentElement.dataset.smoothCaret = settings.smoothCaret ? 'true' : 'false';
-    document.documentElement.dataset.platform = window.cppbook?.platform || 'web';
+    document.documentElement.dataset.platform = window.codebook?.platform || window.cppbook?.platform || 'web';
   }, []);
 
   useEffect(() => {
@@ -413,7 +564,28 @@ export function App() {
       const target = event.target as HTMLElement | null;
       const isTextInput =
         target?.tagName === 'INPUT' || target?.tagName === 'TEXTAREA' || target?.isContentEditable === true;
+      // Inside a cell editor, Monaco handles the run shortcuts itself.
+      const inEditor = Boolean(target?.closest?.('.monaco-editor'));
       const shortcut = eventShortcut(event);
+      if (shortcut === normalizeShortcut(settings.shortcuts.commandPalette)) {
+        event.preventDefault();
+        dispatch({ type: 'SET_UI', paletteOpen: !paletteOpenRef.current });
+        return;
+      }
+      // Notebook shortcuts act on a notebook that is not on screen in Learn: keep them there.
+      const view = stateRef.current.view;
+      if (view === 'learn') {
+        if (shortcut === normalizeShortcut(settings.shortcuts.save) || shortcut === normalizeShortcut(settings.shortcuts.saveAs)) {
+          event.preventDefault(); // practice is saved automatically; don't open the browser's "save page"
+        }
+        if (!isTextInput && !inEditor && (shortcut === 'shift+k' || shortcut === 'ctrl+k')) {
+          event.preventDefault();
+          dispatch({ type: 'SET_UI', paletteOpen: !paletteOpenRef.current });
+        } else if (event.key === 'Escape' && paletteOpenRef.current) {
+          dispatch({ type: 'SET_UI', paletteOpen: false });
+        }
+        return;
+      }
       if (shortcut === normalizeShortcut(settings.shortcuts.saveAs)) {
         event.preventDefault();
         void actionsRef.current.saveAsNotebook();
@@ -424,19 +596,26 @@ export function App() {
         void actionsRef.current.saveNotebook();
         return;
       }
-      if (shortcut === normalizeShortcut(settings.shortcuts.runCell)) {
+      const runShortcuts: Array<[string, 'stay' | 'next' | 'insert']> = [
+        [settings.shortcuts.runCell, 'next'],
+        [settings.shortcuts.runCellInPlace, 'stay'],
+        [settings.shortcuts.runAndInsert, 'insert'],
+      ];
+      for (const [binding, then] of runShortcuts) {
+        if (!binding || shortcut !== normalizeShortcut(binding)) continue;
+        // Monaco runs these itself; plain text fields (stdin box, terminal) keep their own keys.
+        if (inEditor || isTextInput || view !== 'notebook') return;
         event.preventDefault();
         const cellId = selectedCellIdRef.current;
-        if (!cellId) return;
-        runCellFromUi(cellId);
+        if (cellId) runCellFromUiRef.current(cellId, then);
         return;
       }
-      if (!isTextInput && shortcut === normalizeShortcut(settings.shortcuts.newCodeCell)) {
+      if (!isTextInput && view === 'notebook' && shortcut === normalizeShortcut(settings.shortcuts.newCodeCell)) {
         event.preventDefault();
         dispatch({ type: 'ADD_CELL', cellType: 'code', afterId: selectedCellIdRef.current });
         return;
       }
-      if (!isTextInput && shortcut === normalizeShortcut(settings.shortcuts.newMarkdownCell)) {
+      if (!isTextInput && view === 'notebook' && shortcut === normalizeShortcut(settings.shortcuts.newMarkdownCell)) {
         event.preventDefault();
         dispatch({ type: 'ADD_CELL', cellType: 'markdown', afterId: selectedCellIdRef.current });
         return;
@@ -464,41 +643,119 @@ export function App() {
     dispatch({ type: 'ADD_CELL', cellType, afterId, source });
   };
 
-  const notebookSource = () =>
-    state.notebook.cells.map((cell, index) => `Cell ${index + 1} [${cell.type}]\n${cell.source}`).join('\n\n');
+  const learnAiReady = settings.aiEnabled && Boolean(settings.groqApiKey.trim() || settings.geminiApiKey.trim());
 
-  const sendAiChat = async (message: string) => {
-    if (!settings.aiEnabled) {
-      setSettingsOpen(true);
+  /** Alpha's fallback for questions the offline brain cannot answer (only with the user's own key). */
+  const askLearnAi = async ({ lang, question, context }: LearnAiQuestion): Promise<string | null> => {
+    if (!aiReady()) return null;
+    const response = await api.aiChat({
+      ...aiPayload(),
+      language: lang,
+      notebookId: `learn-${lang}`,
+      messages: [
+        { role: 'system', content: context },
+        { role: 'user', content: question },
+      ],
+    });
+    return response.status === 'ok' && response.message.trim() ? response.message : null;
+  };
+
+  const aiReady = () => {
+    const current = settingsRef.current;
+    return current.aiEnabled && Boolean(current.groqApiKey.trim() || current.geminiApiKey.trim());
+  };
+
+  /** Run an AI action now, or open the guided key setup and run it afterwards. */
+  const requireAi = (reason: string, action: () => void) => {
+    if (aiReady()) {
+      action();
       return;
     }
+    pendingAiRef.current = action;
+    setAiSetup({ open: true, reason });
+  };
+
+  const completeAiSetup = (provider: AIProvider, key: string) => {
+    const next: CppBookSettings = {
+      ...settingsRef.current,
+      aiEnabled: true,
+      ...(provider === 'groq' ? { groqApiKey: key } : { geminiApiKey: key }),
+    };
+    setSettings(next);
+    setAiSetup({ open: false });
+    dispatch({ type: 'SET_STATUS_TEXT', text: 'AI is ready' });
+    const pending = pendingAiRef.current;
+    pendingAiRef.current = null;
+    if (pending) window.setTimeout(pending, 0);
+  };
+
+  const aiPayload = () => {
+    const current = settingsRef.current;
+    return {
+      aiEnabled: current.aiEnabled,
+      aiProvider: 'groq' as const,
+      groqModel: current.groqModel,
+      geminiModel: current.geminiModel,
+      groqApiKey: current.groqApiKey.trim(),
+      geminiApiKey: current.geminiApiKey.trim(),
+      language: normalizeLanguage(stateRef.current.notebook.metadata.language),
+    };
+  };
+
+  /** Earlier cells, sent as context with a cell action (their state is what the cell sees). */
+  const earlierCellsContext = (cellId: string) => {
+    const cells = stateRef.current.notebook.cells;
+    const index = cells.findIndex((cell) => cell.id === cellId);
+    return cells
+      .slice(0, Math.max(index, 0))
+      .map((cell, position) => ({ cell, position }))
+      .filter(({ cell }) => cell.type === 'code' && cell.source.trim())
+      .map(({ cell, position }) => `Cell ${position + 1}${cell.status === 'success' ? ' (ran)' : ''}:\n${cell.source}`)
+      .join('\n\n');
+  };
+
+  /** The whole notebook for the chat: sources plus each cell's error output. */
+  const notebookContextForChat = () => {
+    const selected = stateRef.current.selectedCellId;
+    const text = stateRef.current.notebook.cells
+      .map((cell, index) => {
+        let block = `Cell ${index + 1} [${cell.type}]${cell.id === selected ? ' (selected)' : ''}\n${cell.source}`;
+        const errors = errorTextOf(cell);
+        if (errors) block += `\nError output:\n${errors.slice(0, 1500)}`;
+        return block;
+      })
+      .join('\n\n');
+    return text.length > 24000 ? text.slice(0, 24000) + '\n…(truncated)' : text;
+  };
+
+  const doSendAiChat = async (message: string) => {
     const userMessage: ChatMessage = { id: crypto.randomUUID(), role: 'user', content: message };
-    const nextMessages = [...aiMessages, userMessage];
+    const nextMessages = [...aiMessagesRef.current, userMessage];
     setAiMessages(nextMessages);
     setAiOpen(true);
     setAiBusy(true);
     try {
       const response = await api.aiChat({
-        notebookId: state.notebook.id ?? 'unsaved',
-        cellId: selectedCellId,
-        messages: nextMessages.map(({ role, content }) => ({ role, content })),
-        notebookSource: notebookSource(),
-        aiEnabled: settings.aiEnabled,
-        aiProvider: settings.aiProvider,
-        groqModel: settings.groqModel,
-        geminiModel: settings.geminiModel,
-        groqApiKey: settings.groqApiKey.trim(),
-        geminiApiKey: settings.geminiApiKey.trim(),
+        notebookId: stateRef.current.notebook.id ?? 'unsaved',
+        cellId: stateRef.current.selectedCellId,
+        messages: nextMessages.filter((item) => !item.errorKind).map(({ role, content }) => ({ role, content })),
+        notebookSource: notebookContextForChat(),
+        ...aiPayload(),
       });
       setAiMessages((current) => [
         ...current,
-        { id: crypto.randomUUID(), role: 'assistant', content: response.message },
+        {
+          id: crypto.randomUUID(),
+          role: 'assistant',
+          content: response.message,
+          errorKind: response.status === 'ok' ? null : response.errorKind ?? 'other',
+        },
       ]);
       dispatch({ type: 'SET_STATUS_TEXT', text: response.status === 'ok' ? 'AI reply ready' : 'AI request failed' });
     } catch (error) {
       setAiMessages((current) => [
         ...current,
-        { id: crypto.randomUUID(), role: 'assistant', content: (error as Error).message },
+        { id: crypto.randomUUID(), role: 'assistant', content: (error as Error).message, errorKind: 'network' },
       ]);
       dispatch({ type: 'SET_STATUS_TEXT', text: (error as Error).message });
     } finally {
@@ -506,15 +763,175 @@ export function App() {
     }
   };
 
-  const openEnhanceChat = (cellId: string) => {
-    const cell = state.notebook.cells.find((item) => item.id === cellId);
-    if (!settings.aiEnabled) {
-      setSettingsOpen(true);
-      return;
-    }
-    setAiOpen(true);
-    setAiDraft(cell?.source ? `\`\`\`cpp\n${cell.source}\n\`\`\`\n` : '');
+  const sendAiChat = (message: string) => {
+    requireAi('The AI assistant needs a key.', () => void doSendAiChat(message));
   };
+
+  const openEnhanceChat = (cellId: string) => {
+    const cell = stateRef.current.notebook.cells.find((item) => item.id === cellId);
+    requireAi('The AI assistant needs a key.', () => {
+      setAiOpen(true);
+      setAiDraft(cell?.source ? `\`\`\`${notebookLanguage}\n${cell.source}\n\`\`\`\n` : '');
+    });
+  };
+
+  const doRunCellAi = async (cellId: string, task: AITask) => {
+    const cell = stateRef.current.notebook.cells.find((item) => item.id === cellId);
+    if (!cell) return;
+    const requestId = (aiRequestIdsRef.current[cellId] ?? 0) + 1;
+    aiRequestIdsRef.current[cellId] = requestId;
+    setAiSuggestions((current) => ({ ...current, [cellId]: { task, status: 'loading', text: '' } }));
+    dispatch({ type: 'SET_STATUS_TEXT', text: `${AI_TASK_NAMES[task]}…` });
+    let next: AISuggestion;
+    try {
+      const response = await api.aiAction({
+        notebookId: stateRef.current.notebook.id ?? 'unsaved',
+        scope: 'cell',
+        task,
+        cellId,
+        source: cell.source,
+        notebookSource: earlierCellsContext(cellId),
+        stderr: errorTextOf(cell),
+        ...aiPayload(),
+      });
+      next = {
+        task,
+        status: response.status === 'ok' ? 'ok' : 'error',
+        text: response.suggestion,
+        code: response.code ?? null,
+        errorKind: response.status === 'ok' ? null : response.errorKind ?? 'other',
+      };
+    } catch (error) {
+      next = { task, status: 'error', text: (error as Error).message, errorKind: 'network' };
+    }
+    if (aiRequestIdsRef.current[cellId] !== requestId) return; // dismissed or superseded
+    setAiSuggestions((current) => ({ ...current, [cellId]: next }));
+    dispatch({ type: 'SET_STATUS_TEXT', text: next.status === 'ok' ? 'AI suggestion ready' : 'AI request failed' });
+  };
+
+  const runCellAi = (cellId: string, task: AITask) => {
+    const cell = stateRef.current.notebook.cells.find((item) => item.id === cellId);
+    if (!cell || cell.type !== 'code') return;
+    requireAi(`${AI_TASK_NAMES[task]} needs a key.`, () => void doRunCellAi(cellId, task));
+  };
+
+  const dismissSuggestion = (cellId: string) => {
+    aiRequestIdsRef.current[cellId] = (aiRequestIdsRef.current[cellId] ?? 0) + 1;
+    setAiSuggestions((current) => {
+      const { [cellId]: _removed, ...rest } = current;
+      return rest;
+    });
+  };
+
+  /** Replace a cell's code, remembering the old code for Undo. */
+  const replaceCellSource = (cellId: string, source: string, label: string) => {
+    const cell = stateRef.current.notebook.cells.find((item) => item.id === cellId);
+    if (!cell || cell.source === source) return false;
+    setCellUndo((current) => ({ ...current, [cellId]: { source: cell.source, after: source, label } }));
+    dispatch({ type: 'SET_CELL_SOURCE', cellId, source });
+    return true;
+  };
+
+  const undoCellChange = (cellId: string) => {
+    const undo = cellUndo[cellId];
+    if (!undo) return;
+    dispatch({ type: 'SET_CELL_SOURCE', cellId, source: undo.source });
+    setCellUndo((current) => {
+      const { [cellId]: _removed, ...rest } = current;
+      return rest;
+    });
+  };
+
+  const applySuggestion = (cellId: string, code: string) => {
+    if (replaceCellSource(cellId, code, 'AI suggestion')) {
+      dismissSuggestion(cellId);
+      dispatch({ type: 'SET_STATUS_TEXT', text: 'AI suggestion applied — run the cell to try it' });
+    }
+  };
+
+  const applyHint = (cellId: string, hint: ErrorHint) => {
+    const fix = hint.fix;
+    if (!fix) return;
+    if (fix.source != null) {
+      if (replaceCellSource(cellId, fix.source, fix.label)) runCellFromUi(cellId);
+    } else if (fix.action === 'pip-install' && fix.value) {
+      void installPythonPackage(fix.value);
+    } else if (fix.action === 'link-flags' && fix.value) {
+      const options = stateRef.current.notebook.metadata.buildOptions ?? {};
+      const flags = (options.linkFlags ?? '').split(/\s+/).filter(Boolean);
+      if (!flags.includes(fix.value)) flags.push(fix.value);
+      actions.setBuildOptions({ ...options, linkFlags: flags.join(' ') });
+      runCellFromUi(cellId);
+    }
+  };
+
+  const reviewNotebookWithAi = () => {
+    requireAi('Reviewing the notebook needs a key.', () =>
+      void doSendAiChat('Review this whole notebook: point out bugs, errors and risky code, cell by cell, with fixes.'),
+    );
+  };
+
+  // Offline error explainer: when a cell's outputs change and contain an error, ask the
+  // backend's rule-based explainer for hints (no AI key, no network beyond localhost).
+  const hintLanguageRef = useRef(notebookLanguage);
+  useEffect(() => {
+    const seen = hintedOutputsRef.current;
+    if (hintLanguageRef.current !== notebookLanguage) {
+      hintLanguageRef.current = notebookLanguage;
+      seen.clear();
+      setErrorHints({});
+    }
+    const cells = state.notebook.cells;
+    const liveIds = new Set(cells.map((cell) => cell.id));
+    for (const id of [...seen.keys()]) if (!liveIds.has(id)) seen.delete(id);
+
+    const cleared: string[] = [];
+    for (const cell of cells) {
+      if (cell.type !== 'code' || seen.get(cell.id) === cell.outputs) continue;
+      seen.set(cell.id, cell.outputs);
+      const failing = cell.outputs.filter(
+        (output) => output.type === 'error' || (output.type === 'stderr' && (output.diagnostics?.length ?? 0) > 0),
+      );
+      if (!failing.length) {
+        cleared.push(cell.id);
+        continue;
+      }
+      const outputsAtRequest = cell.outputs;
+      const sourceAtRequest = cell.source;
+      void api
+        .explainError({
+          language: notebookLanguage,
+          cellId: cell.id,
+          source: cell.source,
+          stderr: failing.map((output) => output.text).join('\n'),
+          diagnostics: failing.flatMap((output) => output.diagnostics ?? []),
+          otherSources: cells.filter((other) => other.id !== cell.id && other.type === 'code').map((other) => other.source),
+        })
+        .then((hints) => {
+          if (hintedOutputsRef.current.get(cell.id) !== outputsAtRequest) return; // a newer run replaced them
+          setErrorHints((current) => {
+            if (hints.length) return { ...current, [cell.id]: { source: sourceAtRequest, hints } };
+            if (!(cell.id in current)) return current;
+            const { [cell.id]: _removed, ...rest } = current;
+            return rest;
+          });
+        });
+    }
+    if (cleared.length) {
+      setErrorHints((current) => {
+        if (!cleared.some((id) => id in current)) return current;
+        const next = { ...current };
+        for (const id of cleared) delete next[id];
+        return next;
+      });
+    }
+  }, [state.notebook.cells, notebookLanguage]);
+
+  const chatSuggestions = [
+    'Why does the selected cell fail?',
+    'Explain what this notebook does',
+    `Write a ${LANGUAGE_LABELS[notebookLanguage]} cell that reads a list of numbers and prints the average`,
+  ];
 
   const onDiagnosticClick = (diagnostic: ExecutionDiagnostic) => {
     if (diagnostic.cellId) {
@@ -524,19 +941,92 @@ export function App() {
   };
 
   const stdinForAll = () =>
-    state.notebook.cells
+    stateRef.current.notebook.cells
       .filter((cell) => cell.type === 'code')
-      .map((cell) => cellInputs[cell.id] ?? '')
+      .map((cell) => cellInputsRef.current[cell.id] ?? '')
       .filter((value) => value.length > 0)
       .join('\n');
+
+  const changeLanguage = async (next: NotebookLanguage) => {
+    const current = normalizeLanguage(stateRef.current.notebook.metadata.language);
+    if (next === current) return;
+    const hasCode = stateRef.current.notebook.cells.some((cell) => cell.type === 'code' && cell.source.trim());
+    if (hasCode) {
+      const ok = await askConfirm({
+        title: `Switch this notebook to ${LANGUAGE_LABELS[next]}?`,
+        message:
+          `The code in its cells is not translated: ${LANGUAGE_LABELS[current]} code will not run as ${LANGUAGE_LABELS[next]}. ` +
+          'Outputs are cleared and the current kernel is restarted.',
+        confirmLabel: `Switch to ${LANGUAGE_LABELS[next]}`,
+      });
+      if (!ok) return;
+    }
+    Object.values(terminalSocketsRef.current).forEach((socket) => socket.close());
+    terminalSocketsRef.current = {};
+    setTerminals({});
+    await actions.changeLanguage(next);
+  };
+
+  const installPythonPackage = async (preset?: string) => {
+    const spec = (
+      preset ??
+      await askText({
+        title: 'Install Python package',
+        message: 'Adds a %pip install cell below the selected cell and runs it in this notebook\'s Python.',
+        label: 'Package(s)',
+        placeholder: 'numpy pandas matplotlib',
+        confirmLabel: 'Install',
+      })
+    )?.trim();
+    if (!spec) return;
+    if (!PIP_SPEC.test(spec)) {
+      dispatch({ type: 'SET_STATUS_TEXT', text: 'Package names may only use letters, digits and . _ - [ ] , < > = ! ~' });
+      return;
+    }
+    dispatch({ type: 'ADD_CELL', cellType: 'code', afterId: stateRef.current.selectedCellId, source: `%pip install ${spec}` });
+    const cellId = stateRef.current.selectedCellId;
+    void actions.runCell(cellId, false, false, '');
+  };
+
+  const recheckToolchain = async () => {
+    setCheckingToolchain(true);
+    try {
+      await actions.recheckToolchain();
+    } finally {
+      setCheckingToolchain(false);
+    }
+  };
+
+  const bridge = window.codebook ?? window.cppbook;
+  const checkForUpdates = async () => {
+    if (!bridge?.checkForUpdates) return;
+    dispatch({ type: 'SET_STATUS_TEXT', text: 'Checking for updates…' });
+    try {
+      const result = await bridge.checkForUpdates();
+      const text =
+        result.state === 'none'
+          ? 'CodeBook is up to date'
+          : result.state === 'ready'
+          ? `Update ${result.version ?? ''} ready — restart to install`
+          : result.state === 'available' || result.state === 'downloading'
+          ? `Downloading update ${result.version ?? ''}`
+          : result.message ?? 'Update check finished';
+      dispatch({ type: 'SET_STATUS_TEXT', text });
+    } catch (error) {
+      dispatch({ type: 'SET_STATUS_TEXT', text: `Update check failed: ${(error as Error).message}` });
+    }
+  };
 
   const commands: PaletteCommand[] = useMemo(
     () => [
       { id: 'run-cell', label: 'Run Cell', group: 'Run', run: () => runCellFromUi(selectedCellId), disabled: running },
+      { id: 'run-cell-next', label: 'Run Cell and Select Next', group: 'Run', run: () => runCellFromUi(selectedCellId, 'next'), disabled: running },
+      { id: 'run-cell-insert', label: 'Run Cell and Insert Below', group: 'Run', run: () => runCellFromUi(selectedCellId, 'insert'), disabled: running },
       { id: 'run-all', label: 'Run All', group: 'Run', run: runAllFromUi, disabled: running },
       { id: 'stop', label: 'Stop Execution', group: 'Kernel', run: () => void actions.interrupt(), disabled: !running },
       { id: 'restart', label: 'Restart Kernel', group: 'Kernel', run: () => void actions.restartKernel() },
       { id: 'home', label: 'Go Home', group: 'View', run: () => dispatch({ type: 'SET_VIEW', view: 'home' }) },
+      { id: 'learn', label: 'Open Learn (lessons with Alpha)', group: 'View', run: () => dispatch({ type: 'SET_VIEW', view: 'learn' }) },
       { id: 'new-notebook', label: 'New Notebook', group: 'File', run: () => setNewNotebookOpen(true) },
       { id: 'settings', label: 'Open Settings', group: 'View', run: () => setSettingsOpen(true) },
       { id: 'add-code', label: 'Add Code Cell', group: 'Edit', run: () => addCell('code') },
@@ -549,16 +1039,46 @@ export function App() {
       { id: 'save-local', label: 'Save Notebook To Local File', group: 'File', run: () => void actions.saveNotebookToLocal() },
       { id: 'open-local', label: 'Open Local File', group: 'File', run: () => localFileInputRef.current?.click() },
       { id: 'rename', label: 'Rename Notebook', group: 'File', run: () => void actions.renameNotebook() },
-      { id: 'export', label: 'Export C++', group: 'File', run: () => void actions.exportCpp() },
+      { id: 'export', label: `Export ${LANGUAGE_LABELS[notebookLanguage]} Source`, group: 'File', run: () => void actions.exportSource() },
       { id: 'export-pdf', label: 'Export PDF', group: 'File', run: () => void actions.exportPdf() },
-      { id: 'export-cppnb', label: 'Export Notebook (.cppnb)', group: 'File', run: () => void actions.exportNotebookFile() },
+      { id: 'export-cbnb', label: 'Export Notebook (.cbnb)', group: 'File', run: () => void actions.exportNotebookFile() },
+      { id: 'export-ipynb', label: 'Export Jupyter Notebook (.ipynb)', group: 'File', run: () => void actions.exportIpynb() },
+      ...ALL_LANGUAGES.filter((item) => item !== notebookLanguage).map((item) => ({
+        id: `language-${item}`,
+        label: `Change Notebook Language to ${LANGUAGE_LABELS[item]}`,
+        group: 'Kernel',
+        run: () => void changeLanguage(item),
+        disabled: running,
+      })),
+      {
+        id: 'build-settings',
+        label: 'Build Settings (compiler flags)',
+        group: 'Kernel',
+        run: () => setBuildSettingsOpen(true),
+        disabled: notebookLanguage === 'python',
+      },
+      {
+        id: 'pip-install',
+        label: 'Install Python Package…',
+        group: 'Kernel',
+        run: () => void installPythonPackage(),
+        disabled: notebookLanguage !== 'python' || running,
+      },
+      { id: 'recheck-toolchain', label: 'Re-check Toolchain', group: 'Kernel', run: () => void recheckToolchain() },
+      ...(bridge?.checkForUpdates
+        ? [{ id: 'check-updates', label: 'Check for Updates', group: 'View', run: () => void checkForUpdates() }]
+        : []),
       { id: 'clear', label: 'Clear Outputs', group: 'Edit', run: () => dispatch({ type: 'CLEAR_OUTPUTS' }) },
       { id: 'cell-to-code', label: 'Convert Cell To Code', group: 'Edit', run: () => dispatch({ type: 'SET_CELL_TYPE', cellId: selectedCellId, cellType: 'code' }) },
       { id: 'cell-to-markdown', label: 'Convert Cell To Markdown', group: 'Edit', run: () => dispatch({ type: 'SET_CELL_TYPE', cellId: selectedCellId, cellType: 'markdown' }) },
-      { id: 'ai-explain-cell', label: 'AI Explain Cell', group: 'AI', run: () => void actions.runAiAction('explain', 'cell'), disabled: !settings.aiEnabled },
-      { id: 'ai-fix-cell', label: 'AI Fix Cell Error', group: 'AI', run: () => void actions.runAiAction('fix', 'cell'), disabled: !settings.aiEnabled },
-      { id: 'ai-optimize-cell', label: 'AI Optimize Cell', group: 'AI', run: () => void actions.runAiAction('optimize', 'cell'), disabled: !settings.aiEnabled },
-      { id: 'ai-scan-notebook', label: 'AI Scan Full Notebook', group: 'AI', run: () => void actions.runAiAction('fix', 'notebook'), disabled: !settings.aiEnabled },
+      { id: 'ai-fix-cell', label: 'AI: Fix Cell Error', group: 'AI', run: () => runCellAi(selectedCellId, 'fix') },
+      { id: 'ai-explain-cell', label: 'AI: Explain Cell', group: 'AI', run: () => runCellAi(selectedCellId, 'explain') },
+      { id: 'ai-optimize-cell', label: 'AI: Optimize Cell', group: 'AI', run: () => runCellAi(selectedCellId, 'optimize') },
+      { id: 'ai-enhance-cell', label: 'AI: Improve Cell Style', group: 'AI', run: () => runCellAi(selectedCellId, 'enhance') },
+      { id: 'ai-ask-cell', label: 'AI: Ask About This Cell in Chat', group: 'AI', run: () => openEnhanceChat(selectedCellId) },
+      { id: 'ai-chat', label: 'AI: Open Chat', group: 'AI', run: () => setAiOpen(true) },
+      { id: 'ai-scan-notebook', label: 'AI: Review Whole Notebook', group: 'AI', run: reviewNotebookWithAi },
+      { id: 'ai-setup', label: 'AI: Set Up Key (guided)', group: 'AI', run: () => setAiSetup({ open: true, reason: null }) },
       {
         id: 'inspector',
         label: 'Toggle Variable Inspector',
@@ -573,7 +1093,7 @@ export function App() {
         run: () => void actions.openNotebook(notebook.id),
       })),
     ],
-    [actions, cellInputs, running, selectedCellId, settings.aiEnabled, state.inspectorOpen, state.notebook.cells, state.notebooks],
+    [actions, cellInputs, notebookLanguage, running, selectedCellId, settings.aiEnabled, settings.groqApiKey, settings.geminiApiKey, state.inspectorOpen, state.notebook.cells, state.notebooks],
   );
 
   const shellColumns =
@@ -614,9 +1134,14 @@ export function App() {
           onSaveLocal={() => void actions.saveNotebookToLocal()}
           onRename={() => void actions.renameNotebook()}
           onImport={(file) => void actions.importFile(file)}
-          onExportCpp={() => void actions.exportCpp()}
+          onExportSource={() => void actions.exportSource()}
           onExportPdf={() => void actions.exportPdf()}
           onExportNotebook={() => void actions.exportNotebookFile()}
+          onExportIpynb={() => void actions.exportIpynb()}
+          onChangeLanguage={(language) => void changeLanguage(language)}
+          onOpenBuildSettings={() => setBuildSettingsOpen(true)}
+          onInstallPackage={() => void installPythonPackage()}
+          paletteShortcut={settings.shortcuts.commandPalette}
           onRunCell={() => runCellFromUi(selectedCellId)}
           onRunAll={runAllFromUi}
           onStop={stopExecution}
@@ -626,6 +1151,8 @@ export function App() {
           onToggleInspector={() => dispatch({ type: 'SET_UI', inspectorOpen: !state.inspectorOpen })}
           onToggleFullscreen={toggleFullscreen}
           onOpenSettings={() => setSettingsOpen(true)}
+          aiOpen={aiOpen}
+          onToggleAi={() => (aiOpen ? setAiOpen(false) : requireAi('The AI assistant needs a key.', () => setAiOpen(true)))}
         />
       ) : null}
 
@@ -644,7 +1171,20 @@ export function App() {
             onContinueCurrent={() => dispatch({ type: 'SET_VIEW', view: 'notebook' })}
             onOpenPalette={() => dispatch({ type: 'SET_UI', paletteOpen: true })}
             onOpenSettings={() => setSettingsOpen(true)}
+            onOpenLearn={() => dispatch({ type: 'SET_VIEW', view: 'learn' })}
           />
+        ) : state.view === 'learn' ? (
+          <Suspense fallback={<div className="grid place-items-center text-sm text-[var(--text-secondary)]">Loading lessons…</div>}>
+            <LearnPage
+              theme={monacoTheme(state.theme)}
+              onHome={() => dispatch({ type: 'SET_VIEW', view: 'home' })}
+              askAi={learnAiReady ? askLearnAi : undefined}
+              aiLabel={learnAiReady ? 'Your AI key + lessons + docs' : undefined}
+              onSetupAi={() => setAiSetup({ open: true, reason: 'Add your own AI key and Alpha can answer any question, using the lesson, the official docs and your code.' })}
+              onOpenNotebook={(id) => void actions.openNotebook(id)}
+              onNotebooksChanged={() => void actions.refreshProject()}
+            />
+          </Suspense>
         ) : (
           <main className="min-w-0 overflow-auto bg-[var(--bg-base)] text-[var(--text-primary)]">
             <div className="mx-auto flex max-w-[1360px] flex-col gap-4 px-6 py-5">
@@ -682,6 +1222,13 @@ export function App() {
                 </div>
               </div>
 
+              <ToolchainNotice
+                language={notebookLanguage}
+                toolchain={state.kernel.toolchain}
+                checking={checkingToolchain}
+                onRecheck={() => void recheckToolchain()}
+              />
+
               {state.notebook.cells.map((cell, index) => (
                 <div id={cell.id} key={`${cell.id}-${index}`}>
                   <NotebookCell
@@ -701,6 +1248,10 @@ export function App() {
                     terminalInput={terminalInputs[cell.id] ?? ''}
                     onStdinChange={(value) => setCellInputs((current) => ({ ...current, [cell.id]: value }))}
                     onRun={() => runCellFromUi(cell.id)}
+                    onRunAndAdvance={() => runCellFromUi(cell.id, 'next')}
+                    onRunAndInsert={() => runCellFromUi(cell.id, 'insert')}
+                    onOpenPalette={() => dispatch({ type: 'SET_UI', paletteOpen: true })}
+                    shortcuts={settings.shortcuts}
                     onSubmitStdin={() => void actions.runCell(cell.id, false, false, cellInputs[cell.id] ?? '')}
                     onTerminalInputChange={(value) => setTerminalInputs((current) => ({ ...current, [cell.id]: value }))}
                     onTerminalInputSubmit={() => sendTerminalInput(cell.id)}
@@ -721,8 +1272,27 @@ export function App() {
                         cellType: cell.type === 'code' ? 'markdown' : 'code',
                       })
                     }
-                    onEnhanceWithAi={() => openEnhanceChat(cell.id)}
-                    aiEnabled={settings.aiEnabled}
+                    onEnhanceWithAi={() => runCellAi(cell.id, 'enhance')}
+                    aiEnabled
+                    assist={
+                      cell.type === 'code' ? (
+                        <CellAssist
+                          hints={errorHints[cell.id]?.hints}
+                          hintsCurrent={errorHints[cell.id]?.source === cell.source}
+                          hasError={hasErrorOutput(cell)}
+                          source={cell.source}
+                          suggestion={aiSuggestions[cell.id]}
+                          undo={cellUndo[cell.id]?.after === cell.source ? cellUndo[cell.id] : null}
+                          running={running}
+                          onApplyHint={(hint) => applyHint(cell.id, hint)}
+                          onAskAi={(task) => runCellAi(cell.id, task)}
+                          onApplySuggestion={(code) => applySuggestion(cell.id, code)}
+                          onDismissSuggestion={() => dismissSuggestion(cell.id)}
+                          onUndo={() => undoCellChange(cell.id)}
+                          onOpenSetup={() => setAiSetup({ open: true, reason: null })}
+                        />
+                      ) : null
+                    }
                     smoothCaret={settings.smoothCaret}
                     onEditMarkdown={() => dispatch({ type: 'SET_CELL_TYPE', cellId: cell.id, cellType: 'code' })}
                     onDiagnosticClick={onDiagnosticClick}
@@ -745,8 +1315,21 @@ export function App() {
             onClose={() => setAiOpen(false)}
             onSend={(message) => {
               setAiDraft('');
-              void sendAiChat(message);
+              sendAiChat(message);
             }}
+            onApplyCode={
+              selectedCell?.type === 'code'
+                ? (code) => {
+                    if (replaceCellSource(selectedCell.id, code, 'AI chat code')) {
+                      dispatch({ type: 'SET_STATUS_TEXT', text: `Cell ${selectedIndex + 1} replaced — Undo is under the cell` });
+                    }
+                  }
+                : undefined
+            }
+            applyLabel={`Replace cell ${selectedIndex + 1}`}
+            onInsertCode={(code) => addCell('code', selectedCellId, code)}
+            onOpenSetup={() => setAiSetup({ open: true, reason: null })}
+            suggestions={chatSuggestions}
           />
         ) : null}
 
@@ -759,7 +1342,7 @@ export function App() {
         ref={localFileInputRef}
         className="hidden"
         type="file"
-        accept=".cpp,.cc,.cxx,.hpp,.h,.cppnb"
+        accept={IMPORT_ACCEPT}
         onChange={(event) => {
           const file = event.target.files?.[0];
           if (file) void actions.importFile(file);
@@ -778,7 +1361,37 @@ export function App() {
         settings={settings}
         onClose={() => setSettingsOpen(false)}
         onChange={setSettings}
+        keyStorage={keyStorage}
+        onOpenAISetup={() => {
+          setSettingsOpen(false);
+          setAiSetup({ open: true, reason: null });
+        }}
       />
+
+      <AISetupDialog
+        open={aiSetup.open}
+        reason={aiSetup.reason}
+        keys={{ groq: settings.groqApiKey, gemini: settings.geminiApiKey }}
+        keyStorage={keyStorage}
+        onClose={() => {
+          pendingAiRef.current = null;
+          setAiSetup({ open: false });
+        }}
+        onComplete={completeAiSetup}
+      />
+
+      <BuildSettingsDialog
+        open={buildSettingsOpen}
+        language={notebookLanguage}
+        options={state.notebook.metadata.buildOptions}
+        onClose={() => setBuildSettingsOpen(false)}
+        onSave={(options) => {
+          actions.setBuildOptions(options);
+          setBuildSettingsOpen(false);
+        }}
+      />
+
+      <DialogHost />
 
       <NewNotebookDialog
         open={newNotebookOpen}
